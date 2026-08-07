@@ -24,7 +24,7 @@ run_and_notify() {
         notification=$(echo "$result" | tail -1)
         osascript - "$notification" <<'APPLESCRIPT'
 on run argv
-    display notification (item 1 of argv) with title "Sent to Kindle"
+    display alert "Push to Kindle Complete" message (item 1 of argv) as informational
 end run
 APPLESCRIPT
         return 0
