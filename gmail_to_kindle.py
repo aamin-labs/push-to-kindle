@@ -14,9 +14,9 @@ from html import escape as html_escape
 from pathlib import Path
 from typing import Protocol
 
-from app_helpers import JsonDictStore
+from json_dict_store import JsonDictStore
 from kindle_delivery import DeliveryResult, SmtpSender, wrap_html
-from article_pipeline import safe_filename
+from kindle_filename import sanitize_kindle_filename
 
 
 @dataclass
@@ -56,7 +56,9 @@ class GmailLabelPoller:
         self.label = label
         self.processed_label = processed_label
         self.smtp_sender = smtp_sender
-        self.state_path = state_path or (Path.home() / "logs" / "kindle-email-processed.json")
+        self.state_path = state_path or (
+            Path.home() / "logs" / "kindle-email-processed.json"
+        )
         self.json_store = json_store or JsonDictStore()
         self.imap_factory = imap_factory or self._default_imap_factory
 
@@ -66,14 +68,18 @@ class GmailLabelPoller:
 
     def poll(self, *, limit: int = 10, dry_run: bool = False) -> list[DeliveryResult]:
         if not (self.imap_server and self.imap_user and self.imap_password):
-            raise RuntimeError("IMAP_SERVER, IMAP_USER, and IMAP_PASSWORD must be set in .env.")
+            raise RuntimeError(
+                "IMAP_SERVER, IMAP_USER, and IMAP_PASSWORD must be set in .env."
+            )
 
-        processed = self.json_store.load(self.state_path)
+        processed = self.json_store.load_json_dict(self.state_path)
         imap = self.imap_factory(self.imap_server)
         results: list[DeliveryResult] = []
         try:
             imap.login(self.imap_user, self.imap_password)
-            self._expect_ok(imap.select(_quote_mailbox(self.label)), f"select label {self.label!r}")
+            self._expect_ok(
+                imap.select(_quote_mailbox(self.label)), f"select label {self.label!r}"
+            )
             status, data = imap.uid("SEARCH", None, "ALL")
             self._expect_ok((status, data), "search messages")
             uids = (data[0] or b"").decode().split()
@@ -92,11 +98,16 @@ class GmailLabelPoller:
                     continue
 
                 if dry_run:
-                    out_path = Path(tempfile.gettempdir()) / f"{safe_filename(inbox_email.subject)}.html"
+                    out_path = (
+                        Path(tempfile.gettempdir())
+                        / f"{sanitize_kindle_filename(inbox_email.subject)}.html"
+                    )
                     out_path.write_text(inbox_email.html_body, encoding="utf-8")
-                    results.append(DeliveryResult(inbox_email.subject, "dry-run", str(out_path)))
+                    results.append(
+                        DeliveryResult(inbox_email.subject, "dry-run", str(out_path))
+                    )
                 else:
-                    filename = f"{safe_filename(inbox_email.subject)}.html"
+                    filename = f"{sanitize_kindle_filename(inbox_email.subject)}.html"
                     self.smtp_sender.send_attachment(
                         inbox_email.subject,
                         inbox_email.html_body.encode("utf-8"),
@@ -106,7 +117,7 @@ class GmailLabelPoller:
                     )
                     self._mark_processed(imap, uid)
                     processed[key] = inbox_email.subject
-                    self.json_store.save(self.state_path, processed)
+                    self.json_store.save_json_dict(self.state_path, processed)
                     results.append(DeliveryResult(inbox_email.subject, "email"))
         finally:
             try:
@@ -190,11 +201,19 @@ def _decode_header(value: str | None) -> str:
 
 
 def _clean_email_html(value: str) -> str:
-    value = re.sub(r"<script\b[^>]*>.*?</script>", "", value, flags=re.IGNORECASE | re.DOTALL)
-    value = re.sub(r"<style\b[^>]*>.*?</style>", "", value, flags=re.IGNORECASE | re.DOTALL)
-    body_match = re.search(r"<body\b[^>]*>(.*?)</body>", value, flags=re.IGNORECASE | re.DOTALL)
+    value = re.sub(
+        r"<script\b[^>]*>.*?</script>", "", value, flags=re.IGNORECASE | re.DOTALL
+    )
+    value = re.sub(
+        r"<style\b[^>]*>.*?</style>", "", value, flags=re.IGNORECASE | re.DOTALL
+    )
+    body_match = re.search(
+        r"<body\b[^>]*>(.*?)</body>", value, flags=re.IGNORECASE | re.DOTALL
+    )
     value = body_match.group(1) if body_match else value
-    value = re.sub(r"\s(on\w+)=([\"']).*?\2", "", value, flags=re.IGNORECASE | re.DOTALL)
+    value = re.sub(
+        r"\s(on\w+)=([\"']).*?\2", "", value, flags=re.IGNORECASE | re.DOTALL
+    )
     return value.strip()
 
 
@@ -202,7 +221,9 @@ def _plain_text_to_html(value: str) -> str:
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", value) if p.strip()]
     if not paragraphs:
         return ""
-    return "\n".join(f"<p>{html_escape(p).replace(chr(10), '<br/>')}</p>" for p in paragraphs)
+    return "\n".join(
+        f"<p>{html_escape(p).replace(chr(10), '<br/>')}</p>" for p in paragraphs
+    )
 
 
 def _render_email_html(*, subject: str, sender: str, date: str, body: str) -> str:

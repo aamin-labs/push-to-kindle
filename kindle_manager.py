@@ -6,9 +6,9 @@ import threading
 from flask import Flask, jsonify, render_template_string
 import kindle_device
 
-app = Flask(__name__)
+KINDLE_MANAGER_APP = Flask(__name__)
 
-HTML = """
+KINDLE_MANAGER_HTML = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -156,27 +156,41 @@ HTML = """
 """
 
 
-@app.route("/")
-def index():
-    return render_template_string(HTML)
+@KINDLE_MANAGER_APP.route("/")
+def show_kindle_manager():
+    """Render the local Kindle document manager page."""
+    return render_template_string(KINDLE_MANAGER_HTML)
 
 
-@app.route("/api/documents")
-def api_list():
-    if not kindle_device.is_connected():
+@KINDLE_MANAGER_APP.route("/api/documents")
+def list_kindle_documents_api():
+    """Return mounted Kindle documents for the manager page."""
+    if not kindle_device.is_kindle_connected():
         return jsonify({"connected": False, "documents": []})
 
-    docs = kindle_device.list_documents()
-    return jsonify({
-        "connected": True,
-        "documents": [{"title": d.title, "filename": d.filename, "snippet": d.snippet} for d in docs],
-    })
-def open_browser():
+    documents = kindle_device.list_kindle_documents()
+    return jsonify(
+        {
+            "connected": True,
+            "documents": [
+                {
+                    "title": document.title,
+                    "filename": document.filename,
+                    "snippet": document.snippet,
+                }
+                for document in documents
+            ],
+        }
+    )
+
+
+def open_kindle_manager_browser() -> None:
+    """Open the local Kindle manager URL in the default browser."""
     webbrowser.open("http://localhost:5001")
 
 
 if __name__ == "__main__":
-    threading.Timer(0.5, open_browser).start()
+    threading.Timer(0.5, open_kindle_manager_browser).start()
     print("Kindle Manager running at http://localhost:5001")
     print("Press Ctrl+C to stop.")
-    app.run(port=5001)
+    KINDLE_MANAGER_APP.run(port=5001)

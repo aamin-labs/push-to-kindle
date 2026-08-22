@@ -13,7 +13,7 @@
   - `GET /` — serves the article list page
   - `GET /api/documents` — returns JSON list of documents on device
   - `DELETE /api/documents/<filename>` — deletes a document from Kindle
-- **Key models**: `Document(title: str, filename: str)`
+- **Key models**: `KindleDocument(title: str, filename: str)`
 - **Framework**: Flask, localhost only, no auth, single user
 - **No calibre required** — direct filesystem access via Python `pathlib`
 
@@ -31,7 +31,7 @@
 
 A thin end-to-end slice: Kindle filesystem → API → browser.
 
-Build a `kindle_device` module with `is_connected()` and `list_documents()`. Wire it to a `GET /api/documents` endpoint that returns a JSON array of documents. The homepage (`GET /`) renders either the article list or a "Kindle not connected — plug in your Kindle and refresh" message. Titles are derived from filenames (strip extension, un-sanitize underscores). Include a launch command that starts the Flask server.
+Build a `kindle_device` module with `is_kindle_connected()` and `list_kindle_documents()`. Wire it to a `GET /api/documents` endpoint that returns a JSON array of documents. The homepage (`GET /`) renders either the article list or a "Kindle not connected — plug in your Kindle and refresh" message. Titles are derived from filenames (strip extension, un-sanitize underscores). Include a launch command that starts the Flask server.
 
 ### Acceptance criteria
 
@@ -75,7 +75,7 @@ Add a delete button to each article row. Clicking it shows a browser confirmatio
 
 ### What to build
 
-Add `webbrowser.open()` so the browser launches automatically on server start. Style the page to resemble Instapaper: clean white background, article titles in a readable font, subtle delete buttons. Add an empty state message ("No articles on your Kindle") when `list_documents()` returns an empty list. Add basic error handling for a Kindle that disconnects mid-session (return a clear error from the API, show a message in the UI).
+Add `webbrowser.open()` so the browser launches automatically on server start. Style the page to resemble Instapaper: clean white background, article titles in a readable font, subtle delete buttons. Add an empty state message ("No articles on your Kindle") when `list_kindle_documents()` returns an empty list. Add basic error handling for a Kindle that disconnects mid-session (return a clear error from the API, show a message in the UI).
 
 ### Acceptance criteria
 

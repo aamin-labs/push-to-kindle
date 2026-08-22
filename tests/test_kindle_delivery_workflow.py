@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from article_pipeline import ExtractedArticle
-from app_helpers import JsonDictStore
+from article_extraction import KindleEpubArticle, KindleHtmlArticle
+from json_dict_store import JsonDictStore
 from kindle_delivery import ArticleMetadataStore, KindleDeliveryService
 
 
@@ -12,32 +12,31 @@ class FakeExtractor:
     def __init__(self):
         self.calls = []
 
-    def prepare_for_kindle(self, url: str, *, include_images: bool = True) -> ExtractedArticle:
-        self.calls.append(("prepare_for_kindle", url, include_images))
+    def prepare_url_for_kindle(self, url: str, *, include_images: bool = True):
+        self.calls.append(("prepare_url_for_kindle", url, include_images))
         if url.startswith("https://x.com/"):
-            return ExtractedArticle(
+            return KindleEpubArticle(
                 title="Thread",
                 source_url=url,
                 author="x.com",
                 markdown_content="# Thread",
-                delivery_format="epub",
             )
-        return ExtractedArticle(
+        return KindleHtmlArticle(
             title="Example Article",
             source_url=url,
             author="Example Author",
             html_content="<p>Hello world</p>",
             markdown_content="Hello world",
-            delivery_format="html",
         )
 
-    def prepare_local_html(self, path: str, *, title_override: str | None = None) -> ExtractedArticle:
-        self.calls.append(("prepare_local_html", path, title_override))
-        return ExtractedArticle(
+    def prepare_local_html_for_kindle(
+        self, path: str, *, title_override: str | None = None
+    ):
+        self.calls.append(("prepare_local_html_for_kindle", path, title_override))
+        return KindleHtmlArticle(
             title=title_override or "Local HTML",
             source_url="",
             html_content="<p>Local</p>",
-            delivery_format="html",
         )
 
 
@@ -45,7 +44,9 @@ class FakeSmtpSender:
     def __init__(self):
         self.sent = []
 
-    def send_attachment(self, title, attachment_bytes, mime_type, extension, *, filename=None):
+    def send_attachment(
+        self, title, attachment_bytes, mime_type, extension, *, filename=None
+    ):
         self.sent.append((title, attachment_bytes, mime_type, extension, filename))
 
 
@@ -53,7 +54,7 @@ class FakeBearClient:
     def __init__(self):
         self.created = []
 
-    def create_note(self, title: str, text: str, tags: str):
+    def create_bear_note(self, *, title: str, text: str, tags: str):
         self.created.append((title, text, tags))
         return {"identifier": "note-123"}
 
@@ -93,10 +94,15 @@ class KindleDeliveryWorkflowTests(unittest.TestCase):
 
         self.assertEqual("html", result.delivered_format)
         self.assertEqual("note-123", result.bear_note_id)
-        self.assertEqual([("prepare_for_kindle", "https://example.com/article", False)], self.extractor.calls)
+        self.assertEqual(
+            [("prepare_url_for_kindle", "https://example.com/article", False)],
+            self.extractor.calls,
+        )
         self.assertEqual(1, len(self.smtp.sent))
         self.assertEqual("Example Article", self.smtp.sent[0][0])
-        self.assertIn(b'<meta name="author" content="Example Author">', self.smtp.sent[0][1])
+        self.assertIn(
+            b'<meta name="author" content="Example Author">', self.smtp.sent[0][1]
+        )
         self.assertEqual(("text", "html"), self.smtp.sent[0][2])
         self.assertEqual(1, len(self.bear.created))
 
@@ -108,14 +114,21 @@ class KindleDeliveryWorkflowTests(unittest.TestCase):
         self.assertEqual([], self.bear.created)
 
     def test_x_url_uses_defuddle_path(self):
-        result = self.service.deliver_url("https://x.com/example/status/1", dry_run=False)
+        result = self.service.deliver_url(
+            "https://x.com/example/status/1", dry_run=False
+        )
 
         self.assertEqual("epub", result.delivered_format)
-        self.assertEqual([("prepare_for_kindle", "https://x.com/example/status/1", True)], self.extractor.calls)
+        self.assertEqual(
+            [("prepare_url_for_kindle", "https://x.com/example/status/1", True)],
+            self.extractor.calls,
+        )
         self.assertEqual(("application", "epub+zip"), self.smtp.sent[0][2])
 
     def test_dry_run_writes_preview_without_side_effects(self):
-        result = self.service.deliver_html_file("article.html", title_override="Preview", dry_run=True)
+        result = self.service.deliver_html_file(
+            "article.html", title_override="Preview", dry_run=True
+        )
 
         self.assertEqual("dry-run", result.delivered_format)
         self.assertTrue(result.output_path.endswith("Preview.html"))
@@ -136,7 +149,13 @@ class KindleDeliveryWorkflowTests(unittest.TestCase):
         self.assertEqual([], self.bear.created)
         self.assertEqual(1, len(self.smtp.sent))
         self.assertEqual(
-            ("Kindle Draft", b"%PDF-1.4 bytes", ("application", "pdf"), "pdf", "Kindle Draft.pdf"),
+            (
+                "Kindle Draft",
+                b"%PDF-1.4 bytes",
+                ("application", "pdf"),
+                "pdf",
+                "Kindle Draft.pdf",
+            ),
             self.smtp.sent[0],
         )
 

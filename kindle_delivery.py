@@ -17,8 +17,11 @@ from email.mime.text import MIMEText
 from html import escape as html_escape
 from pathlib import Path
 
-from article_pipeline import ExtractedArticle, markdown_to_epub, safe_filename
-from app_helpers import BearClient, JsonDictStore
+from article_extraction import KindleExtractedArticle
+from kindle_epub_conversion import convert_markdown_to_kindle_epub
+from kindle_filename import sanitize_kindle_filename
+from bear_callback_client import BearCallbackClient, BearNoteId
+from json_dict_store import JsonDictStore
 
 
 @dataclass
@@ -45,8 +48,12 @@ class ArticleMetadataStore:
         bear_map_path: Path | None = None,
     ):
         self._json_store = json_store or JsonDictStore()
-        self._snippets_path = snippets_path or (Path.home() / "logs" / "kindle-snippets.json")
-        self._bear_map_path = bear_map_path or (Path.home() / "logs" / "kindle-bear-map.json")
+        self._snippets_path = snippets_path or (
+            Path.home() / "logs" / "kindle-snippets.json"
+        )
+        self._bear_map_path = bear_map_path or (
+            Path.home() / "logs" / "kindle-bear-map.json"
+        )
 
     def save_snippet(self, title: str, markdown: str) -> None:
         if not markdown:
@@ -54,10 +61,10 @@ class ArticleMetadataStore:
         snippet = self._extract_snippet(markdown)
         if not snippet:
             return
-        self._json_store.update(self._snippets_path, title, snippet)
+        self._json_store.update_json_dict(self._snippets_path, title, snippet)
 
     def save_bear_note_mapping(self, title: str, note_id: str) -> None:
-        self._json_store.update(self._bear_map_path, title, note_id)
+        self._json_store.update_json_dict(self._bear_map_path, title, note_id)
 
     @staticmethod
     def _extract_snippet(markdown: str, max_chars: int = 200) -> str:
@@ -101,7 +108,9 @@ class SmtpSender:
         if not self.kindle_email:
             raise RuntimeError("KINDLE_EMAIL must be set in .env.")
         if not (self.smtp_server and self.smtp_user and self.smtp_password):
-            raise RuntimeError("SMTP_SERVER, SMTP_USER, and SMTP_PASSWORD must be set in .env.")
+            raise RuntimeError(
+                "SMTP_SERVER, SMTP_USER, and SMTP_PASSWORD must be set in .env."
+            )
 
         msg = MIMEMultipart()
         msg["From"] = self.smtp_user
@@ -112,8 +121,12 @@ class SmtpSender:
         part = MIMEBase(*mime_type)
         part.set_payload(attachment_bytes)
         encoders.encode_base64(part)
-        attachment_filename = filename or f"{safe_filename(title)}.{extension}"
-        part.add_header("Content-Disposition", "attachment", filename=attachment_filename)
+        attachment_filename = (
+            filename or f"{sanitize_kindle_filename(title)}.{extension}"
+        )
+        part.add_header(
+            "Content-Disposition", "attachment", filename=attachment_filename
+        )
         msg.attach(part)
 
         with smtplib.SMTP(self.smtp_server, self.smtp_port) as server:
@@ -121,7 +134,9 @@ class SmtpSender:
             server.login(self.smtp_user, self.smtp_password)
             server.sendmail(self.smtp_user, self.kindle_email, msg.as_string())
 
-        print(f"Sent from: {self.smtp_user}  →  make sure this is on your Kindle approved list")
+        print(
+            f"Sent from: {self.smtp_user}  →  make sure this is on your Kindle approved list"
+        )
 
 
 class KindleDeliveryService:
@@ -130,15 +145,15 @@ class KindleDeliveryService:
         extractor,
         smtp_sender: SmtpSender,
         metadata_store: ArticleMetadataStore | None = None,
-        bear_client: BearClient | None = None,
+        bear_client: BearCallbackClient | None = None,
         *,
         platform: str | None = None,
-        epub_converter=markdown_to_epub,
+        epub_converter=convert_markdown_to_kindle_epub,
     ):
         self._extractor = extractor
         self._smtp_sender = smtp_sender
         self._metadata_store = metadata_store or ArticleMetadataStore()
-        self._bear_client = bear_client or BearClient()
+        self._bear_client = bear_client or BearCallbackClient()
         self._platform = platform or sys.platform
         self._epub_converter = epub_converter
 
@@ -151,7 +166,9 @@ class KindleDeliveryService:
         save_to_bear: bool = False,
     ) -> DeliveryResult:
         print(f"Fetching: {url}")
-        article = self._extractor.prepare_for_kindle(url, include_images=include_images)
+        article = self._extractor.prepare_url_for_kindle(
+            url, include_images=include_images
+        )
         print(f"Extracted: {article.title!r}")
         return self._deliver(article, dry_run=dry_run, save_to_bear=save_to_bear)
 
@@ -164,7 +181,9 @@ class KindleDeliveryService:
         save_to_bear: bool = False,
     ) -> DeliveryResult:
         print(f"Reading: {path}")
-        article = self._extractor.prepare_local_html(path, title_override=title_override)
+        article = self._extractor.prepare_local_html_for_kindle(
+            path, title_override=title_override
+        )
         return self._deliver(article, dry_run=dry_run, save_to_bear=save_to_bear)
 
     def deliver_file(self, path: str, *, dry_run: bool = False) -> DeliveryResult:
@@ -178,7 +197,9 @@ class KindleDeliveryService:
         attachment = _prepare_file_attachment(file_path)
         if dry_run:
             print(f"Dry run — would send file to Kindle: {file_path}")
-            return DeliveryResult(title=title, delivered_format="dry-run", output_path=str(file_path))
+            return DeliveryResult(
+                title=title, delivered_format="dry-run", output_path=str(file_path)
+            )
 
         print(f"Sending file: {file_path}")
         self._smtp_sender.send_attachment(
@@ -189,29 +210,51 @@ class KindleDeliveryService:
             filename=attachment.filename,
         )
         print(f"Sent to Kindle: {attachment.filename}")
-        return DeliveryResult(title=title, delivered_format="file", output_path=str(file_path))
+        return DeliveryResult(
+            title=title, delivered_format="file", output_path=str(file_path)
+        )
 
-    def _deliver(self, article: ExtractedArticle, *, dry_run: bool, save_to_bear: bool) -> DeliveryResult:
+    def _deliver(
+        self, article: KindleExtractedArticle, *, dry_run: bool, save_to_bear: bool
+    ) -> DeliveryResult:
         if article.delivery_format == "epub":
             if dry_run:
-                out_path = self._write_preview(article.title, article.markdown_content, "md")
-                return DeliveryResult(title=article.title, delivered_format="dry-run", output_path=str(out_path))
+                out_path = self._write_preview(
+                    article.title, article.markdown_content, "md"
+                )
+                return DeliveryResult(
+                    title=article.title,
+                    delivered_format="dry-run",
+                    output_path=str(out_path),
+                )
 
             print("Converting to EPUB...")
-            payload = self._epub_converter(article.title, article.markdown_content, article.author)
-            self._smtp_sender.send_attachment(article.title, payload, ("application", "epub+zip"), "epub")
+            payload = self._epub_converter(
+                article.title, article.markdown_content, author=article.author
+            )
+            self._smtp_sender.send_attachment(
+                article.title, payload, ("application", "epub+zip"), "epub"
+            )
         else:
             html = wrap_html(article.title, article.html_content, article.author)
             if dry_run:
                 out_path = self._write_preview(article.title, html, "html")
-                return DeliveryResult(title=article.title, delivered_format="dry-run", output_path=str(out_path))
+                return DeliveryResult(
+                    title=article.title,
+                    delivered_format="dry-run",
+                    output_path=str(out_path),
+                )
 
-            self._smtp_sender.send_attachment(article.title, html.encode("utf-8"), ("text", "html"), "html")
+            self._smtp_sender.send_attachment(
+                article.title, html.encode("utf-8"), ("text", "html"), "html"
+            )
 
         note_id = None
         self._metadata_store.save_snippet(article.title, article.markdown_content)
         if save_to_bear and article.source_url and self._platform == "darwin":
-            note_id = self._sync_bear_note(article.title, article.source_url, article.markdown_content)
+            note_id = self._sync_bear_note(
+                article.title, article.source_url, article.markdown_content
+            )
         print(f"Sent to Kindle: {article.title}")
         return DeliveryResult(
             title=article.title,
@@ -226,11 +269,13 @@ class KindleDeliveryService:
             body_parts += ["", "---", "", markdown]
         note_body = "\n".join(body_parts)
         try:
-            result = self._bear_client.create_note(title=title, text=note_body, tags="0a/reading")
+            result = self._bear_client.create_bear_note(
+                title=title, text=note_body, tags="0a/reading"
+            )
             note_id = result.get("identifier") if result else None
             if note_id:
                 self._metadata_store.save_bear_note_mapping(title, note_id)
-                return note_id
+                return BearNoteId(note_id)
             print("Warning: Bear note not created", file=sys.stderr)
             return None
         except Exception as exc:
@@ -239,7 +284,7 @@ class KindleDeliveryService:
 
     @staticmethod
     def _write_preview(title: str, content: str, extension: str) -> Path:
-        out_path = Path(f"{safe_filename(title)}.{extension}").resolve()
+        out_path = Path(f"{sanitize_kindle_filename(title)}.{extension}").resolve()
         out_path.write_text(content, encoding="utf-8")
         if extension == "html":
             print(f"Dry run — saved to: {out_path}")
@@ -329,12 +374,16 @@ def markdown_to_html(markdown: str) -> str:
 
     def flush_list() -> None:
         if list_items:
-            blocks.append("<ul>" + "".join(f"<li>{item}</li>" for item in list_items) + "</ul>")
+            blocks.append(
+                "<ul>" + "".join(f"<li>{item}</li>" for item in list_items) + "</ul>"
+            )
             list_items.clear()
 
     def flush_blockquote() -> None:
         if blockquote:
-            blocks.append(f"<blockquote>{_markdown_inline_to_html(' '.join(blockquote))}</blockquote>")
+            blocks.append(
+                f"<blockquote>{_markdown_inline_to_html(' '.join(blockquote))}</blockquote>"
+            )
             blockquote.clear()
 
     def flush_code_block() -> None:
@@ -374,7 +423,9 @@ def markdown_to_html(markdown: str) -> str:
             flush_list()
             flush_blockquote()
             level = len(heading.group(1))
-            blocks.append(f"<h{level}>{_markdown_inline_to_html(heading.group(2))}</h{level}>")
+            blocks.append(
+                f"<h{level}>{_markdown_inline_to_html(heading.group(2))}</h{level}>"
+            )
             continue
 
         item = re.match(r"^(?:[-*+]|\d+\.)\s+(.+)$", stripped)

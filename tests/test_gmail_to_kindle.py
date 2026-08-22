@@ -3,7 +3,7 @@ import unittest
 from email.message import EmailMessage
 from pathlib import Path
 
-from app_helpers import JsonDictStore
+from json_dict_store import JsonDictStore
 from gmail_to_kindle import GmailLabelPoller, parse_email
 
 
@@ -11,7 +11,9 @@ class FakeSmtpSender:
     def __init__(self):
         self.sent = []
 
-    def send_attachment(self, title, attachment_bytes, mime_type, extension, *, filename=None):
+    def send_attachment(
+        self, title, attachment_bytes, mime_type, extension, *, filename=None
+    ):
         self.sent.append((title, attachment_bytes, mime_type, extension, filename))
 
 
@@ -44,7 +46,11 @@ class FakeImap:
         return "OK", []
 
 
-def _raw_email(*, subject="Long read", html="<html><body><p>Hello</p><script>bad()</script></body></html>"):
+def _raw_email(
+    *,
+    subject="Long read",
+    html="<html><body><p>Hello</p><script>bad()</script></body></html>",
+):
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = "Writer <writer@example.com>"
@@ -92,8 +98,13 @@ class GmailToKindleTests(unittest.TestCase):
             self.assertEqual("html", extension)
             self.assertEqual("Long read.html", filename)
             self.assertIn(b"<p>Hello</p>", payload)
-            self.assertIn(("uid", "STORE", "101", "+X-GM-LABELS", '("Kindle/Sent")'), fake_imap.calls)
-            self.assertIn(("uid", "STORE", "101", "-X-GM-LABELS", '("Kindle")'), fake_imap.calls)
+            self.assertIn(
+                ("uid", "STORE", "101", "+X-GM-LABELS", '("Kindle/Sent")'),
+                fake_imap.calls,
+            )
+            self.assertIn(
+                ("uid", "STORE", "101", "-X-GM-LABELS", '("Kindle")'), fake_imap.calls
+            )
 
             # Local state is the duplicate guard if Gmail label mutation is flaky.
             again = poller.poll()
@@ -123,10 +134,15 @@ class GmailToKindleTests(unittest.TestCase):
 
             self.assertEqual("dry-run", results[0].delivered_format)
             self.assertTrue(Path(results[0].output_path).exists())
-            self.assertEqual(Path(tempfile.gettempdir()), Path(results[0].output_path).parent)
+            self.assertEqual(
+                Path(tempfile.gettempdir()), Path(results[0].output_path).parent
+            )
             self.assertFalse((Path(tmp) / "Preview.html").exists())
             self.assertEqual([], smtp.sent)
-            self.assertNotIn(("uid", "STORE", "101", "+X-GM-LABELS", '("Kindle/Sent")'), fake_imap.calls)
+            self.assertNotIn(
+                ("uid", "STORE", "101", "+X-GM-LABELS", '("Kindle/Sent")'),
+                fake_imap.calls,
+            )
 
 
 if __name__ == "__main__":

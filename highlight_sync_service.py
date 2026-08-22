@@ -9,7 +9,8 @@ from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
 
-from app_helpers import BearClient, JsonDictStore
+from bear_callback_client import BearCallbackClient, BearNoteId
+from json_dict_store import JsonDictStore
 
 
 _RE_LOCATION = re.compile(r"Location ([\d\-]+)")
@@ -104,7 +105,9 @@ def _build_norm_map(text: str) -> tuple[str, list[int]]:
     return "".join(normalized), positions
 
 
-def apply_highlights(note_body: str, highlights: list[Highlight]) -> tuple[str, list[Highlight]]:
+def apply_highlights(
+    note_body: str, highlights: list[Highlight]
+) -> tuple[str, list[Highlight]]:
     norm_body, orig_positions = _build_norm_map(note_body)
     found: list[tuple[int, int]] = []
     unmatched: list[Highlight] = []
@@ -131,20 +134,24 @@ def apply_highlights(note_body: str, highlights: list[Highlight]) -> tuple[str, 
 class HighlightSyncService:
     def __init__(
         self,
-        bear_client: BearClient | None = None,
+        bear_client: BearCallbackClient | None = None,
         json_store: JsonDictStore | None = None,
         *,
         bear_map_path: Path | None = None,
         seen_log_path: Path | None = None,
     ):
-        self._bear_client = bear_client or BearClient()
+        self._bear_client = bear_client or BearCallbackClient()
         self._json_store = json_store or JsonDictStore()
-        self._bear_map_path = bear_map_path or (Path.home() / "logs" / "kindle-bear-map.json")
-        self._seen_log_path = seen_log_path or (Path.home() / "logs" / "kindle-seen.json")
+        self._bear_map_path = bear_map_path or (
+            Path.home() / "logs" / "kindle-bear-map.json"
+        )
+        self._seen_log_path = seen_log_path or (
+            Path.home() / "logs" / "kindle-seen.json"
+        )
 
     def sync(self, clippings_path: Path, *, dry_run: bool = False) -> SyncResult:
-        bear_map = self._json_store.load(self._bear_map_path)
-        seen = self._json_store.load(self._seen_log_path)
+        bear_map = self._json_store.load_json_dict(self._bear_map_path)
+        seen = self._json_store.load_json_dict(self._seen_log_path)
         clippings = parse_clippings(clippings_path)
         result = SyncResult()
 
@@ -162,14 +169,18 @@ class HighlightSyncService:
                 result.messages.append(f"\n{kindle_title}")
                 result.messages.append(f"  → {label}  ({len(new)} new highlight(s))")
                 for highlight in new:
-                    preview = highlight.text[:80] + ("…" if len(highlight.text) > 80 else "")
+                    preview = highlight.text[:80] + (
+                        "…" if len(highlight.text) > 80 else ""
+                    )
                     result.messages.append(f"  [{highlight.location}] {preview}")
                 continue
 
             if note_id:
-                note = self._bear_client.open_note(note_id)
+                note = self._bear_client.open_bear_note(BearNoteId(note_id))
                 if not note or "note" not in note:
-                    result.messages.append(f"Warning: could not fetch Bear note for {kindle_title!r}")
+                    result.messages.append(
+                        f"Warning: could not fetch Bear note for {kindle_title!r}"
+                    )
                     continue
 
                 body, unmatched = apply_highlights(note["note"], new)
@@ -177,7 +188,7 @@ class HighlightSyncService:
                     body += "\n\n## Unmatched Highlights\n\n"
                     for highlight in unmatched:
                         body += f"=={highlight.text}==\n\n*Location {highlight.location} · {highlight.date_str}*\n\n"
-                self._bear_client.replace_note_text(note_id, body)
+                self._bear_client.replace_bear_note_text(BearNoteId(note_id), text=body)
                 result.updated_notes += 1
                 result.unmatched_highlights += len(unmatched)
                 result.messages.append(
@@ -187,9 +198,13 @@ class HighlightSyncService:
                 text = f"Kindle document: {kindle_title}\n\n"
                 for highlight in new:
                     text += f"=={highlight.text}==\n\n*Location {highlight.location} · {highlight.date_str}*\n\n"
-                self._bear_client.create_note(kindle_title, text, "0a/reading/highlights")
+                self._bear_client.create_bear_note(
+                    title=kindle_title, text=text, tags="0a/reading/highlights"
+                )
                 result.created_notes += 1
-                result.messages.append(f"{kindle_title!r}: created fallback note ({len(new)} highlight(s))")
+                result.messages.append(
+                    f"{kindle_title!r}: created fallback note ({len(new)} highlight(s))"
+                )
 
             for highlight in new:
                 seen[highlight.hash] = True
@@ -201,7 +216,7 @@ class HighlightSyncService:
             return result
 
         if result.total_new:
-            self._json_store.save(self._seen_log_path, seen)
+            self._json_store.save_json_dict(self._seen_log_path, seen)
             result.messages.append(
                 f"\nDone. {result.total_new} new highlight(s) across {result.processed_titles} document(s)."
             )

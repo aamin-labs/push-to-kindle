@@ -1,14 +1,13 @@
-"""Article extraction and repair workflows."""
+"""Web and local HTML article extraction with structure and image repair."""
 
 from __future__ import annotations
 
 import base64
 import re
-import subprocess
-import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html import escape as html_escape
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 
@@ -49,16 +48,34 @@ def _lxml_etree_module():
 
 
 @dataclass
-class ExtractedArticle:
+class KindleHtmlArticle:
+    """An extracted Kindle article delivered as HTML with optional source Markdown."""
+
     title: str
     source_url: str
     author: str = ""
     html_content: str = ""
     markdown_content: str = ""
-    delivery_format: str = "html"
+    delivery_format: Literal["html"] = field(init=False, default="html")
 
 
-def rewrite_x_url(url: str) -> str:
+@dataclass
+class KindleEpubArticle:
+    """An extracted Kindle article whose Markdown source must be converted to EPUB."""
+
+    title: str
+    source_url: str
+    author: str = ""
+    markdown_content: str = ""
+    delivery_format: Literal["epub"] = field(init=False, default="epub")
+
+
+# A delivery-ready article is exactly one HTML or EPUB state.
+KindleExtractedArticle = KindleHtmlArticle | KindleEpubArticle
+
+
+def rewrite_x_url_for_defuddle(url: str) -> str:
+    """Rewrite x.com status URLs through defuddle.md while leaving other URLs unchanged."""
     parsed = urlparse(url)
     host = parsed.netloc.lower()
     if host not in {"x.com", "www.x.com"}:
@@ -104,7 +121,7 @@ def _unwrap_next_image(url: str) -> str:
     return url
 
 
-def _pick_raw_content_node(raw_html: str):
+def _select_preserved_article_content_node(raw_html: str):
     lhtml = _lxml_html_module()
     tree = lhtml.fromstring(raw_html)
     class_matchers = [
@@ -183,10 +200,18 @@ def _node_to_html(node, base_url: str) -> str:
     if tag == "code":
         return f"<code>{_inline_to_html(node, base_url)}</code>{tail}"
     if tag == "ul":
-        items = "".join(_node_to_html(child, base_url) for child in node if getattr(child, "tag", None) == "li")
+        items = "".join(
+            _node_to_html(child, base_url)
+            for child in node
+            if getattr(child, "tag", None) == "li"
+        )
         return f"<ul>{items}</ul>\n" + tail
     if tag == "ol":
-        items = "".join(_node_to_html(child, base_url) for child in node if getattr(child, "tag", None) == "li")
+        items = "".join(
+            _node_to_html(child, base_url)
+            for child in node
+            if getattr(child, "tag", None) == "li"
+        )
         return f"<ol>{items}</ol>\n" + tail
     if tag == "li":
         content = _inline_to_html(node, base_url).strip()
@@ -214,7 +239,9 @@ def _node_to_html(node, base_url: str) -> str:
         if not src or src.startswith("data:"):
             return tail
         abs_url = _strip_webp(_unwrap_next_image(urljoin(base_url, src)))
-        if not abs_url.startswith(("http://", "https://")) or _SKIP_IMAGE.search(abs_url):
+        if not abs_url.startswith(("http://", "https://")) or _SKIP_IMAGE.search(
+            abs_url
+        ):
             return tail
         alt = html_escape(node.get("alt", ""), quote=True)
         return f'<img src="{html_escape(abs_url, quote=True)}" alt="{alt}"/>' + tail
@@ -230,11 +257,13 @@ def _node_to_markdown(node, base_url: str, list_depth: int = 0) -> str:
     if not tag:
         return tail
     if tag in {"div", "section", "article", "main"}:
-        return "".join(_node_to_markdown(child, base_url, list_depth=list_depth) for child in node)
+        return "".join(
+            _node_to_markdown(child, base_url, list_depth=list_depth) for child in node
+        )
     if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
         level = int(tag[1])
         inner = _markdown_inline(node, base_url).strip()
-        return f'{"#" * level} {inner}\n\n' if inner else ""
+        return f"{'#' * level} {inner}\n\n" if inner else ""
     if tag == "p":
         inner = _markdown_inline(node, base_url).strip()
         return f"{inner}\n\n" if inner else ""
@@ -248,12 +277,23 @@ def _node_to_markdown(node, base_url: str, list_depth: int = 0) -> str:
         text = "".join(node.itertext()).strip("\n")
         return f"```\n{text}\n```\n\n" if text else ""
     if tag == "ul":
-        return "".join(_node_to_markdown(child, base_url, list_depth=list_depth + 1) for child in node if getattr(child, "tag", None) == "li") + "\n"
+        return (
+            "".join(
+                _node_to_markdown(child, base_url, list_depth=list_depth + 1)
+                for child in node
+                if getattr(child, "tag", None) == "li"
+            )
+            + "\n"
+        )
     if tag == "ol":
         chunks = []
         items = [c for c in node if getattr(c, "tag", None) == "li"]
         for index, child in enumerate(items, start=1):
-            chunks.append(_node_to_markdown(child, base_url, list_depth=list_depth + 1).replace("- ", f"{index}. ", 1))
+            chunks.append(
+                _node_to_markdown(child, base_url, list_depth=list_depth + 1).replace(
+                    "- ", f"{index}. ", 1
+                )
+            )
         return "".join(chunks) + "\n"
     if tag == "li":
         inner = _markdown_inline(node, base_url).strip()
@@ -262,14 +302,18 @@ def _node_to_markdown(node, base_url: str, list_depth: int = 0) -> str:
         indent = "  " * max(list_depth - 1, 0)
         return f"{indent}- {inner}\n"
     if tag == "figure":
-        return "".join(_node_to_markdown(child, base_url, list_depth=list_depth) for child in node)
+        return "".join(
+            _node_to_markdown(child, base_url, list_depth=list_depth) for child in node
+        )
     if tag == "img":
         src = node.get("srcset", "").strip()
         src = _pick_srcset_url(src) if src else node.get("src", "").strip()
         if not src or src.startswith("data:"):
             return ""
         abs_url = _strip_webp(_unwrap_next_image(urljoin(base_url, src)))
-        if not abs_url.startswith(("http://", "https://")) or _SKIP_IMAGE.search(abs_url):
+        if not abs_url.startswith(("http://", "https://")) or _SKIP_IMAGE.search(
+            abs_url
+        ):
             return ""
         alt = (node.get("alt", "") or "").strip()
         return f"![{alt}]({abs_url})\n\n"
@@ -303,8 +347,9 @@ def _markdown_inline(node, base_url: str) -> str:
     return "".join(parts)
 
 
-def extract_raw_preserved_content(raw_html: str, base_url: str) -> tuple[str, str]:
-    node = _pick_raw_content_node(raw_html)
+def extract_preserved_article_content(raw_html: str, base_url: str) -> tuple[str, str]:
+    """Preserve article lists and images as parallel HTML and Markdown content."""
+    node = _select_preserved_article_content_node(raw_html)
     if node is None:
         return "", ""
     html = "".join(_node_to_html(child, base_url) for child in node).strip()
@@ -312,32 +357,50 @@ def extract_raw_preserved_content(raw_html: str, base_url: str) -> tuple[str, st
     return html, markdown
 
 
-def should_prefer_raw_content(extracted_html: str, raw_html_content: str) -> bool:
+def should_use_preserved_article_html(
+    extracted_html: str, raw_html_content: str
+) -> bool:
+    """Return whether preserved HTML restores lists or images lost during extraction."""
     if not raw_html_content:
         return False
     extracted_text = re.sub(r"<[^>]+>", "", extracted_html or "")
     raw_text = re.sub(r"<[^>]+>", "", raw_html_content)
     if len(raw_text.strip()) < max(500, int(len(extracted_text.strip()) * 0.7)):
         return False
-    extracted_has_lists = any(_count_html_tags(extracted_html, tag) for tag in ("ul", "ol", "li"))
-    raw_has_lists = any(_count_html_tags(raw_html_content, tag) for tag in ("ul", "ol", "li"))
+    extracted_has_lists = any(
+        _count_html_tags(extracted_html, tag) for tag in ("ul", "ol", "li")
+    )
+    raw_has_lists = any(
+        _count_html_tags(raw_html_content, tag) for tag in ("ul", "ol", "li")
+    )
     extracted_has_images = _count_html_tags(extracted_html, "img") > 0
     raw_has_images = _count_html_tags(raw_html_content, "img") > 0
-    return (raw_has_lists and not extracted_has_lists) or (raw_has_images and not extracted_has_images)
+    return (raw_has_lists and not extracted_has_lists) or (
+        raw_has_images and not extracted_has_images
+    )
 
 
-def should_prefer_raw_markdown(extracted_markdown: str, raw_markdown: str) -> bool:
+def should_use_preserved_article_markdown(
+    extracted_markdown: str, raw_markdown: str
+) -> bool:
+    """Return whether preserved Markdown restores lists or images lost during extraction."""
     if not raw_markdown:
         return False
     extracted_text = re.sub(r"[#*_`!\[\]\(\)-]", "", extracted_markdown or "")
     raw_text = re.sub(r"[#*_`!\[\]\(\)-]", "", raw_markdown)
     if len(raw_text.strip()) < max(500, int(len(extracted_text.strip()) * 0.7)):
         return False
-    extracted_has_lists = bool(re.search(r"(?m)^\s*(?:[-*]|\d+\.)\s+", extracted_markdown or ""))
+    extracted_has_lists = bool(
+        re.search(r"(?m)^\s*(?:[-*]|\d+\.)\s+", extracted_markdown or "")
+    )
     raw_has_lists = bool(re.search(r"(?m)^\s*(?:[-*]|\d+\.)\s+", raw_markdown))
-    extracted_has_images = bool(re.search(r"!\[[^\]]*\]\([^)]+\)", extracted_markdown or ""))
+    extracted_has_images = bool(
+        re.search(r"!\[[^\]]*\]\([^)]+\)", extracted_markdown or "")
+    )
     raw_has_images = bool(re.search(r"!\[[^\]]*\]\([^)]+\)", raw_markdown))
-    return (raw_has_lists and not extracted_has_lists) or (raw_has_images and not extracted_has_images)
+    return (raw_has_lists and not extracted_has_lists) or (
+        raw_has_images and not extracted_has_images
+    )
 
 
 def _xml_to_html(xml_str: str, base_url: str) -> str:
@@ -385,7 +448,9 @@ def _xml_to_html(xml_str: str, base_url: str) -> str:
                 return tail
             abs_url = _unwrap_next_image(urljoin(base_url, src))
             abs_url = _strip_webp(abs_url)
-            if not abs_url.startswith(("http://", "https://")) or _SKIP_IMAGE.search(abs_url):
+            if not abs_url.startswith(("http://", "https://")) or _SKIP_IMAGE.search(
+                abs_url
+            ):
                 return tail
             return f'<figure><img src="{abs_url}" alt=""></figure>\n{tail}'
         return inner + tail
@@ -393,7 +458,7 @@ def _xml_to_html(xml_str: str, base_url: str) -> str:
     return convert(root)
 
 
-def _embed_img_srcs(content: str) -> tuple[str, int]:
+def _embed_article_images_in_html(content: str) -> tuple[str, int]:
     requests = _requests_module()
     count = 0
 
@@ -416,7 +481,7 @@ def _embed_img_srcs(content: str) -> tuple[str, int]:
     return result, count
 
 
-def _prepend_images_from_raw(content: str, raw_html: str, base_url: str) -> str:
+def _prepend_embedded_article_images(content: str, raw_html: str, base_url: str) -> str:
     requests = _requests_module()
     lhtml = _lxml_html_module()
     tree = lhtml.fromstring(raw_html)
@@ -439,7 +504,9 @@ def _prepend_images_from_raw(content: str, raw_html: str, base_url: str) -> str:
             continue
         abs_url = _unwrap_next_image(urljoin(base_url, url))
         abs_url = _strip_webp(abs_url)
-        if not abs_url.startswith(("http://", "https://")) or _SKIP_IMAGE.search(abs_url):
+        if not abs_url.startswith(("http://", "https://")) or _SKIP_IMAGE.search(
+            abs_url
+        ):
             continue
         if abs_url not in seen:
             seen.add(abs_url)
@@ -454,7 +521,9 @@ def _prepend_images_from_raw(content: str, raw_html: str, base_url: str) -> str:
             if not ct.startswith("image/") or ct == "image/webp":
                 continue
             b64 = base64.b64encode(resp.content).decode("ascii")
-            embedded.append(f'<figure><img src="data:{ct};base64,{b64}" alt=""></figure>')
+            embedded.append(
+                f'<figure><img src="data:{ct};base64,{b64}" alt=""></figure>'
+            )
         except Exception:
             continue
 
@@ -464,11 +533,8 @@ def _prepend_images_from_raw(content: str, raw_html: str, base_url: str) -> str:
     return "\n".join(embedded) + "\n" + content
 
 
-def safe_filename(title: str) -> str:
-    return "".join(c if c.isalnum() or c in " -_" else "_" for c in title[:80])
-
-
-def source_domain(url: str) -> str:
+def extract_article_source_domain(url: str) -> str:
+    """Return a source hostname without its leading www prefix."""
     host = urlparse(url).netloc.lower()
     if host.startswith("www."):
         host = host[4:]
@@ -508,94 +574,125 @@ def _fetch_raw_html(url: str) -> str:
         raise
 
 
-class ArticleExtractor:
-    def prepare_for_kindle(self, url: str, *, include_images: bool = True) -> ExtractedArticle:
-        rewritten = rewrite_x_url(url)
+class KindleArticleExtractor:
+    """Prepare web URLs and local HTML as delivery-ready Kindle articles."""
+
+    def prepare_url_for_kindle(
+        self, url: str, *, include_images: bool = True
+    ) -> KindleExtractedArticle:
+        """Extract a URL, routing x.com status URLs through Defuddle for EPUB delivery."""
+        rewritten = rewrite_x_url_for_defuddle(url)
         if rewritten.startswith("https://defuddle.md/"):
             return self._extract_defuddle(rewritten)
         return self._extract_url(rewritten, include_images=include_images)
 
-    def prepare_local_html(self, path: str, *, title_override: str | None = None) -> ExtractedArticle:
+    def prepare_local_html_for_kindle(
+        self, path: str, *, title_override: str | None = None
+    ) -> KindleHtmlArticle:
+        """Read a local HTML fragment into a delivery-ready Kindle HTML article."""
         return self._read_html_file(path, title_override=title_override)
 
-    def extract_url(self, url: str, *, include_images: bool = True) -> ExtractedArticle:
-        return self._extract_url(url, include_images=include_images)
-
-    def extract_defuddle(self, url: str) -> ExtractedArticle:
-        return self._extract_defuddle(url)
-
-    def read_html_file(self, path: str, *, title_override: str | None = None) -> ExtractedArticle:
-        return self._read_html_file(path, title_override=title_override)
-
-    def _extract_url(self, url: str, *, include_images: bool = True) -> ExtractedArticle:
+    def _extract_url(
+        self, url: str, *, include_images: bool = True
+    ) -> KindleHtmlArticle:
         trafilatura = _trafilatura_module()
         raw_html = _fetch_raw_html(url)
 
         metadata = trafilatura.bare_extraction(raw_html, url=url)
         title = metadata.title if metadata else None
-        author = _clean_author(getattr(metadata, "author", "")) or source_domain(url)
+        author = _clean_author(
+            getattr(metadata, "author", "")
+        ) or extract_article_source_domain(url)
         if not title:
             match = re.search(r"<title[^>]*>([^<]+)</title>", raw_html, re.IGNORECASE)
             title = match.group(1).strip() if match else "Article"
 
-        raw_html_content, raw_markdown = extract_raw_preserved_content(raw_html, url)
+        raw_html_content, raw_markdown = extract_preserved_article_content(
+            raw_html, url
+        )
 
         if include_images:
             xml = trafilatura.extract(
-                raw_html, output_format="xml", include_images=True, include_links=False, url=url
+                raw_html,
+                output_format="xml",
+                include_images=True,
+                include_links=False,
+                url=url,
             )
             content = _xml_to_html(xml, url) if xml else ""
             if content:
                 print("Embedding images...")
-                content, count = _embed_img_srcs(content)
+                content, count = _embed_article_images_in_html(content)
                 if count:
                     print(f"  Embedded {count} image(s) in position")
                 elif not content.strip():
                     content = ""
             if not content:
-                content = trafilatura.extract(
-                    raw_html, output_format="html", include_images=False, include_links=False, url=url
-                ) or ""
+                content = (
+                    trafilatura.extract(
+                        raw_html,
+                        output_format="html",
+                        include_images=False,
+                        include_links=False,
+                        url=url,
+                    )
+                    or ""
+                )
                 if content:
                     print("Embedding images...")
-                    content = _prepend_images_from_raw(content, raw_html, url)
+                    content = _prepend_embedded_article_images(content, raw_html, url)
         else:
-            content = trafilatura.extract(
-                raw_html, output_format="html", include_images=False, include_links=False, url=url
-            ) or ""
+            content = (
+                trafilatura.extract(
+                    raw_html,
+                    output_format="html",
+                    include_images=False,
+                    include_links=False,
+                    url=url,
+                )
+                or ""
+            )
 
         if not content:
             raise ValueError("Could not extract article content from page.")
-        if should_prefer_raw_content(content, raw_html_content):
+        if should_use_preserved_article_html(content, raw_html_content):
             content = raw_html_content
             if include_images:
-                content, count = _embed_img_srcs(content)
+                content, count = _embed_article_images_in_html(content)
                 if count:
                     print(f"  Embedded {count} image(s) from raw content")
 
-        markdown = trafilatura.extract(
-            raw_html, output_format="markdown", include_images=False, include_links=True, url=url
-        ) or ""
-        if should_prefer_raw_markdown(markdown, raw_markdown):
+        markdown = (
+            trafilatura.extract(
+                raw_html,
+                output_format="markdown",
+                include_images=False,
+                include_links=True,
+                url=url,
+            )
+            or ""
+        )
+        if should_use_preserved_article_markdown(markdown, raw_markdown):
             markdown = raw_markdown
 
-        return ExtractedArticle(
+        return KindleHtmlArticle(
             title=title,
             source_url=url,
             author=author,
             html_content=content,
             markdown_content=markdown,
-            delivery_format="html",
         )
 
-    def _extract_defuddle(self, url: str) -> ExtractedArticle:
+    def _extract_defuddle(self, url: str) -> KindleEpubArticle:
         requests = _requests_module()
         resp = requests.get(url, timeout=20, headers=_BROWSER_HEADERS)
         ct = resp.headers.get("Content-Type", "")
         if not ct.startswith("text/markdown"):
             try:
                 data = resp.json()
-                raise ValueError(f"defuddle.md error: {data.get('error', resp.text[:200])}")
+                raise ValueError(
+                    f"defuddle.md error: {data.get('error', resp.text[:200])}"
+                )
             except (ValueError, KeyError):
                 raise ValueError(f"defuddle.md returned unexpected content-type: {ct}")
 
@@ -614,53 +711,27 @@ class ArticleExtractor:
         original_url = field("source")
         if not original_url:
             prefix = "https://defuddle.md/"
-            path = url[len(prefix):]
+            path = url[len(prefix) :]
             original_url = "https://" + path if "." in path else url
 
-        return ExtractedArticle(
+        return KindleEpubArticle(
             title=title,
             source_url=original_url,
-            author=author or source_domain(original_url),
+            author=author or extract_article_source_domain(original_url),
             markdown_content=full_markdown,
-            delivery_format="epub",
         )
 
-    def _read_html_file(self, path: str, *, title_override: str | None = None) -> ExtractedArticle:
+    def _read_html_file(
+        self, path: str, *, title_override: str | None = None
+    ) -> KindleHtmlArticle:
         content = Path(path).read_text(encoding="utf-8").strip()
         if title_override:
             title = title_override
         else:
-            match = re.search(r"<h1[^>]*>(.*?)</h1>", content, re.IGNORECASE | re.DOTALL)
-            title = re.sub(r"<[^>]+>", "", match.group(1)).strip() if match else "Article"
-        return ExtractedArticle(title=title, source_url="", html_content=content, delivery_format="html")
-
-
-def markdown_to_epub(title: str, markdown: str, author: str = "") -> bytes:
-    try:
-        subprocess.run(["pandoc", "--version"], capture_output=True, check=True)
-    except FileNotFoundError as exc:
-        raise RuntimeError("pandoc is not installed. Install with: brew install pandoc") from exc
-
-    md_file = None
-    epub_file = None
-    try:
-        with tempfile.NamedTemporaryFile(suffix=".md", delete=False, mode="w", encoding="utf-8") as handle:
-            handle.write(markdown)
-            md_file = handle.name
-        with tempfile.NamedTemporaryFile(suffix=".epub", delete=False) as handle:
-            epub_file = handle.name
-
-        command = ["pandoc", "--from", "markdown", "--to", "epub3", "-o", epub_file, "--metadata", f"title={title}"]
-        if author:
-            command.extend(["--metadata", f"author={author}"])
-        command.append(md_file)
-        result = subprocess.run(command, capture_output=True)
-        if result.returncode != 0:
-            raise RuntimeError(f"pandoc error: {result.stderr.decode().strip()}")
-
-        return Path(epub_file).read_bytes()
-    finally:
-        if md_file:
-            Path(md_file).unlink(missing_ok=True)
-        if epub_file:
-            Path(epub_file).unlink(missing_ok=True)
+            match = re.search(
+                r"<h1[^>]*>(.*?)</h1>", content, re.IGNORECASE | re.DOTALL
+            )
+            title = (
+                re.sub(r"<[^>]+>", "", match.group(1)).strip() if match else "Article"
+            )
+        return KindleHtmlArticle(title=title, source_url="", html_content=content)

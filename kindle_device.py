@@ -58,19 +58,21 @@ def _match_snippet(title: str, snippets: dict[str, str]) -> str | None:
 
 
 @dataclass
-class Document:
+class KindleDocument:
+    """A personal document discovered in the mounted Kindle downloads directory."""
+
     title: str
     filename: str
     snippet: str | None = None
 
 
-def is_connected() -> bool:
-    """Return True if the Kindle is mounted at /Volumes/Kindle."""
+def is_kindle_connected() -> bool:
+    """Return whether a Kindle is mounted at /Volumes/Kindle."""
     return KINDLE_MOUNT.exists()
 
 
-def list_documents() -> list[Document]:
-    """Return all personal document articles on the Kindle, excluding books."""
+def list_kindle_documents() -> list[KindleDocument]:
+    """Return personal Kindle documents, excluding purchased books and samples."""
     if not DOCUMENTS_DIR.exists():
         return []
 
@@ -87,6 +89,6 @@ def list_documents() -> list[Document]:
             continue  # purchased book or sample
 
         snippet = _match_snippet(title, snippets)
-        docs.append(Document(title=title, filename=path.name, snippet=snippet))
+        docs.append(KindleDocument(title=title, filename=path.name, snippet=snippet))
 
     return docs

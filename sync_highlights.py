@@ -4,19 +4,15 @@
 import argparse
 from pathlib import Path
 
-from highlight_sync_service import (
-    Highlight,
-    HighlightSyncService,
-    apply_highlights,
-    match_title,
-    parse_clippings,
-)
+from highlight_sync_service import HighlightSyncService
 
 CLIPPINGS_PATH = Path("/Volumes/Kindle/documents/My Clippings.txt")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sync Kindle highlights into Bear notes.")
+    parser = argparse.ArgumentParser(
+        description="Sync Kindle highlights into Bear notes."
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -32,7 +28,9 @@ def main() -> None:
 
     clippings_path = Path(args.clippings)
     if not clippings_path.exists():
-        parser.exit(status=1, message=f"Error: Clippings file not found: {clippings_path}\n")
+        parser.exit(
+            status=1, message=f"Error: Clippings file not found: {clippings_path}\n"
+        )
 
     service = HighlightSyncService()
     result = service.sync(clippings_path, dry_run=args.dry_run)

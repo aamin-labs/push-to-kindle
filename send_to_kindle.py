@@ -4,8 +4,7 @@
 import argparse
 from pathlib import Path
 
-from app_helpers import bear_callback_html
-from article_pipeline import ArticleExtractor
+from article_extraction import KindleArticleExtractor
 from kindle_delivery import load_delivery_service
 
 
@@ -15,10 +14,6 @@ def _load_dotenv() -> None:
     except ModuleNotFoundError:
         return
     load_dotenv(Path(__file__).parent / ".env")
-
-
-def _bear_callback_html() -> str:
-    return bear_callback_html()
 
 
 def main() -> None:
@@ -56,7 +51,7 @@ def main() -> None:
     if not args.html_file and not args.url:
         parser.error("provide a URL or --html-file PATH")
 
-    service = load_delivery_service(ArticleExtractor())
+    service = load_delivery_service(KindleArticleExtractor())
     try:
         if args.html_file:
             service.deliver_html_file(
