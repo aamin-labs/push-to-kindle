@@ -2,21 +2,13 @@
 """Send a local file to Kindle via Amazon's Personal Documents Service."""
 
 import argparse
-from pathlib import Path
 
-from kindle_delivery import load_delivery_service
-
-
-def _load_dotenv() -> None:
-    try:
-        from dotenv import load_dotenv
-    except ModuleNotFoundError:
-        return
-    load_dotenv(Path(__file__).parent / ".env")
+from kindle_cli_environment import load_kindle_command_environment
+from kindle_delivery import load_kindle_delivery_service
 
 
 def main() -> None:
-    _load_dotenv()
+    load_kindle_command_environment()
 
     parser = argparse.ArgumentParser(description="Send a local file to your Kindle.")
     parser.add_argument("path", help="Path to the file to send")
@@ -27,11 +19,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    service = load_delivery_service(extractor=None)
     try:
-        service.deliver_file(args.path, dry_run=args.dry_run)
+        service = load_kindle_delivery_service(extractor=None)
+        service.deliver_file_to_kindle(args.path, dry_run=args.dry_run)
     except Exception as exc:
-        parser.exit(status=1, message=f"Error: {exc}\n")
+        parser.exit(status=1, message=f"Kindle file delivery command failed: {exc}\n")
 
 
 if __name__ == "__main__":

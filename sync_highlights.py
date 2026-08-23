@@ -4,12 +4,15 @@
 import argparse
 from pathlib import Path
 
-from highlight_sync_service import HighlightSyncService
+from kindle_cli_environment import load_kindle_command_environment
+from kindle_highlight_sync import KindleHighlightSyncService
 
 CLIPPINGS_PATH = Path("/Volumes/Kindle/documents/My Clippings.txt")
 
 
 def main() -> None:
+    load_kindle_command_environment()
+
     parser = argparse.ArgumentParser(
         description="Sync Kindle highlights into Bear notes."
     )
@@ -27,13 +30,15 @@ def main() -> None:
     args = parser.parse_args()
 
     clippings_path = Path(args.clippings)
-    if not clippings_path.exists():
-        parser.exit(
-            status=1, message=f"Error: Clippings file not found: {clippings_path}\n"
+    try:
+        if not clippings_path.exists():
+            raise FileNotFoundError(f"Clippings file not found: {clippings_path}")
+        service = KindleHighlightSyncService()
+        result = service.synchronize_kindle_highlights(
+            clippings_path, dry_run=args.dry_run
         )
-
-    service = HighlightSyncService()
-    result = service.sync(clippings_path, dry_run=args.dry_run)
+    except Exception as exc:
+        parser.exit(status=1, message=f"Kindle highlight sync command failed: {exc}\n")
     for message in result.messages:
         print(message)
 

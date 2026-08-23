@@ -2,22 +2,14 @@
 """Send a web article to Kindle via Amazon's Personal Documents Service."""
 
 import argparse
-from pathlib import Path
 
 from article_extraction import KindleArticleExtractor
-from kindle_delivery import load_delivery_service
-
-
-def _load_dotenv() -> None:
-    try:
-        from dotenv import load_dotenv
-    except ModuleNotFoundError:
-        return
-    load_dotenv(Path(__file__).parent / ".env")
+from kindle_cli_environment import load_kindle_command_environment
+from kindle_delivery import load_kindle_delivery_service
 
 
 def main() -> None:
-    _load_dotenv()
+    load_kindle_command_environment()
 
     parser = argparse.ArgumentParser(description="Send a web article to your Kindle.")
     parser.add_argument("url", nargs="?", help="URL of the article to send")
@@ -51,24 +43,26 @@ def main() -> None:
     if not args.html_file and not args.url:
         parser.error("provide a URL or --html-file PATH")
 
-    service = load_delivery_service(KindleArticleExtractor())
     try:
+        service = load_kindle_delivery_service(KindleArticleExtractor())
         if args.html_file:
-            service.deliver_html_file(
+            service.deliver_html_file_to_kindle(
                 args.html_file,
                 title_override=args.title,
                 dry_run=args.dry_run,
                 save_to_bear=args.save_to_bear,
             )
         else:
-            service.deliver_url(
+            service.deliver_url_to_kindle(
                 args.url,
                 include_images=not args.no_images,
                 dry_run=args.dry_run,
                 save_to_bear=args.save_to_bear,
             )
     except Exception as exc:
-        parser.exit(status=1, message=f"Error: {exc}\n")
+        parser.exit(
+            status=1, message=f"Kindle article delivery command failed: {exc}\n"
+        )
 
 
 if __name__ == "__main__":

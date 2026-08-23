@@ -2,3 +2,4 @@ trafilatura
 python-dotenv
 requests
 flask
+lxml_html_clean

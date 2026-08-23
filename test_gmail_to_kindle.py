@@ -3,38 +3,64 @@ import unittest
 from email.message import EmailMessage
 from pathlib import Path
 
+from gmail_message_parsing import (
+    GmailEmailMessageId,
+    GmailImapUid,
+    parse_gmail_message_for_kindle,
+)
+from gmail_processed_message_store import GmailProcessedMessageStore
+from gmail_to_kindle import GmailToKindlePoller
 from json_dict_store import JsonDictStore
-from gmail_to_kindle import GmailLabelPoller, parse_email
+from kindle_delivery import KindlePreviewDelivery, KindleSentDelivery
 
 
 class FakeSmtpSender:
     def __init__(self):
         self.sent = []
 
-    def send_attachment(
-        self, title, attachment_bytes, mime_type, extension, *, filename=None
+    def send_kindle_attachment(
+        self,
+        *,
+        title,
+        attachment_bytes,
+        mime_type,
+        extension,
+        filename=None,
     ):
         self.sent.append((title, attachment_bytes, mime_type, extension, filename))
 
 
 class FakeImap:
-    def __init__(self, messages):
+    def __init__(self, messages, *, failing_operation=None):
         self.messages = messages
+        self.failing_operation = failing_operation
         self.calls = []
 
     def login(self, user, password):
         self.calls.append(("login", user, password))
-        return "OK", []
+        return (
+            ("NO", [b"login error"])
+            if self.failing_operation == "login"
+            else ("OK", [])
+        )
 
     def select(self, mailbox):
         self.calls.append(("select", mailbox))
-        return "OK", []
+        return (
+            ("NO", [b"select error"])
+            if self.failing_operation == "select"
+            else ("OK", [])
+        )
 
     def uid(self, command, *args):
         self.calls.append(("uid", command, *args))
         if command == "SEARCH":
+            if self.failing_operation == "search":
+                return "NO", [b"search error"]
             return "OK", [b" ".join(uid.encode() for uid in self.messages)]
         if command == "FETCH":
+            if self.failing_operation == "fetch":
+                return "NO", [b"fetch error"]
             uid = args[0]
             return "OK", [(b"1 (RFC822 {1}", self.messages[uid]), b")"]
         if command == "STORE":
@@ -50,12 +76,14 @@ def _raw_email(
     *,
     subject="Long read",
     html="<html><body><p>Hello</p><script>bad()</script></body></html>",
+    message_id="<msg-1@example.com>",
 ):
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = "Writer <writer@example.com>"
     msg["Date"] = "Sat, 13 Jun 2026 10:00:00 +0000"
-    msg["Message-ID"] = "<msg-1@example.com>"
+    if message_id:
+        msg["Message-ID"] = message_id
     msg.set_content("Plain fallback")
     msg.add_alternative(html, subtype="html")
     return msg.as_bytes()
@@ -63,8 +91,14 @@ def _raw_email(
 
 class GmailToKindleTests(unittest.TestCase):
     def test_parse_email_prefers_clean_html_body_and_wraps_metadata(self):
-        inbox_email = parse_email("101", _raw_email())
+        inbox_email = parse_gmail_message_for_kindle(
+            imap_uid=GmailImapUid("101"), raw_message_bytes=_raw_email()
+        )
 
+        self.assertEqual(GmailImapUid("101"), inbox_email.imap_uid)
+        self.assertEqual(
+            GmailEmailMessageId("<msg-1@example.com>"), inbox_email.message_id
+        )
         self.assertEqual("Long read", inbox_email.subject)
         self.assertIn("Writer &lt;writer@example.com&gt;", inbox_email.html_body)
         self.assertIn("<p>Hello</p>", inbox_email.html_body)
@@ -75,22 +109,25 @@ class GmailToKindleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_imap = FakeImap({"101": _raw_email()})
             smtp = FakeSmtpSender()
-            poller = GmailLabelPoller(
+            poller = GmailToKindlePoller(
                 imap_server="imap.gmail.com",
                 imap_user="me@gmail.com",
                 imap_password="secret",
                 label="Kindle",
                 processed_label="Kindle/Sent",
                 smtp_sender=smtp,
-                state_path=Path(tmp) / "processed.json",
-                json_store=JsonDictStore(),
+                processed_message_store=GmailProcessedMessageStore(
+                    state_path=Path(tmp) / "processed.json",
+                    json_store=JsonDictStore(),
+                ),
                 imap_factory=lambda server: fake_imap,
             )
 
-            results = poller.poll()
+            results = poller.poll_gmail_label_for_kindle()
 
             self.assertEqual(1, len(results))
-            self.assertEqual("email", results[0].delivered_format)
+            self.assertIsInstance(results[0], KindleSentDelivery)
+            self.assertEqual("email", results[0].kindle_format)
             self.assertEqual(1, len(smtp.sent))
             title, payload, mime_type, extension, filename = smtp.sent[0]
             self.assertEqual("Long read", title)
@@ -107,20 +144,56 @@ class GmailToKindleTests(unittest.TestCase):
             )
 
             # Local state is the duplicate guard if Gmail label mutation is flaky.
-            again = poller.poll()
+            again = poller.poll_gmail_label_for_kindle()
             self.assertEqual([], again)
             self.assertEqual(1, len(smtp.sent))
+
+    def test_processed_tracking_falls_back_to_typed_imap_uid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = GmailProcessedMessageStore(state_path=Path(tmp) / "processed.json")
+            imap_uid = GmailImapUid("101")
+
+            store.record_processed_gmail_message(
+                message_id=None, imap_uid=imap_uid, subject="No Message-ID"
+            )
+
+            self.assertTrue(
+                store.has_processed_gmail_message(message_id=None, imap_uid=imap_uid)
+            )
+
+    def test_imap_failures_have_operation_specific_prefixes(self):
+        expected_prefixes = {
+            "login": "Gmail IMAP login failed:",
+            "select": "Gmail IMAP label selection failed:",
+            "search": "Gmail IMAP message search failed:",
+            "fetch": "Gmail IMAP message fetch failed:",
+        }
+        for operation, prefix in expected_prefixes.items():
+            with self.subTest(operation=operation):
+                fake_imap = FakeImap({"101": _raw_email()}, failing_operation=operation)
+                poller = GmailToKindlePoller(
+                    imap_server="imap.gmail.com",
+                    imap_user="me@gmail.com",
+                    imap_password="secret",
+                    smtp_sender=FakeSmtpSender(),
+                    imap_factory=lambda server: fake_imap,
+                )
+
+                with self.assertRaisesRegex(RuntimeError, f"^{prefix}"):
+                    poller.poll_gmail_label_for_kindle()
 
     def test_poll_dry_run_writes_preview_without_sending_or_marking_processed(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake_imap = FakeImap({"101": _raw_email(subject="Preview")})
             smtp = FakeSmtpSender()
-            poller = GmailLabelPoller(
+            poller = GmailToKindlePoller(
                 imap_server="imap.gmail.com",
                 imap_user="me@gmail.com",
                 imap_password="secret",
                 smtp_sender=smtp,
-                state_path=Path(tmp) / "processed.json",
+                processed_message_store=GmailProcessedMessageStore(
+                    state_path=Path(tmp) / "processed.json"
+                ),
                 imap_factory=lambda server: fake_imap,
             )
             cwd = Path.cwd()
@@ -128,14 +201,15 @@ class GmailToKindleTests(unittest.TestCase):
                 import os
 
                 os.chdir(tmp)
-                results = poller.poll(dry_run=True)
+                results = poller.poll_gmail_label_for_kindle(dry_run=True)
             finally:
                 os.chdir(cwd)
 
-            self.assertEqual("dry-run", results[0].delivered_format)
-            self.assertTrue(Path(results[0].output_path).exists())
+            self.assertIsInstance(results[0], KindlePreviewDelivery)
+            self.assertEqual("html", results[0].preview_format)
+            self.assertTrue(results[0].preview_path.exists())
             self.assertEqual(
-                Path(tempfile.gettempdir()), Path(results[0].output_path).parent
+                Path(tempfile.gettempdir()), results[0].preview_path.parent
             )
             self.assertFalse((Path(tmp) / "Preview.html").exists())
             self.assertEqual([], smtp.sent)

@@ -1,261 +1,257 @@
-"""Poll a Gmail label and send matching emails to Kindle as HTML attachments."""
+"""Poll a Gmail label and deliver unprocessed messages to Kindle."""
 
 from __future__ import annotations
 
-import email
 import imaplib
 import os
-import re
 import ssl
+import sys
 import tempfile
-from dataclasses import dataclass
-from email.message import Message
-from html import escape as html_escape
 from pathlib import Path
 from typing import Protocol
 
-from json_dict_store import JsonDictStore
-from kindle_delivery import DeliveryResult, SmtpSender, wrap_html
+from gmail_message_parsing import (
+    GmailImapUid,
+    GmailKindleMessage,
+    parse_gmail_message_for_kindle,
+)
+from gmail_processed_message_store import GmailProcessedMessageStore
+from kindle_delivery import (
+    KindleDeliveryOutcome,
+    KindlePreviewDelivery,
+    KindleSentDelivery,
+)
 from kindle_filename import sanitize_kindle_filename
+from kindle_smtp_sender import KindleSmtpSender
 
 
-@dataclass
-class InboxEmail:
-    uid: str
-    subject: str
-    sender: str
-    date: str
-    message_id: str
-    html_body: str
+class GmailImapClient(Protocol):
+    """The IMAP operations required to poll and relabel Gmail messages."""
 
-
-class ImapClient(Protocol):
     def login(self, user: str, password: str): ...
+
     def select(self, mailbox: str): ...
+
     def uid(self, command: str, *args): ...
+
     def logout(self): ...
 
 
-class GmailLabelPoller:
+def deliver_gmail_message_to_kindle(
+    *,
+    gmail_message: GmailKindleMessage,
+    smtp_sender: KindleSmtpSender,
+    dry_run: bool,
+) -> KindleDeliveryOutcome:
+    """Send one parsed Gmail message to Kindle or write its temporary HTML preview."""
+    if dry_run:
+        preview_path = (
+            Path(tempfile.gettempdir())
+            / f"{sanitize_kindle_filename(gmail_message.subject)}.html"
+        )
+        preview_path.write_text(gmail_message.html_body, encoding="utf-8")
+        return KindlePreviewDelivery(
+            title=gmail_message.subject,
+            preview_format="html",
+            preview_path=preview_path,
+        )
+
+    filename = f"{sanitize_kindle_filename(gmail_message.subject)}.html"
+    smtp_sender.send_kindle_attachment(
+        title=gmail_message.subject,
+        attachment_bytes=gmail_message.html_body.encode("utf-8"),
+        mime_type=("text", "html"),
+        extension="html",
+        filename=filename,
+    )
+    return KindleSentDelivery(title=gmail_message.subject, kindle_format="email")
+
+
+class GmailToKindlePoller:
+    """Poll one Gmail label and deliver each unprocessed message to Kindle once."""
+
     def __init__(
         self,
         *,
         imap_server: str,
         imap_user: str,
         imap_password: str,
+        smtp_sender: KindleSmtpSender,
         label: str = "Kindle",
         processed_label: str = "Kindle/Sent",
-        smtp_sender: SmtpSender,
-        state_path: Path | None = None,
-        json_store: JsonDictStore | None = None,
+        processed_message_store: GmailProcessedMessageStore | None = None,
         imap_factory=None,
     ):
-        self.imap_server = imap_server
-        self.imap_user = imap_user
-        self.imap_password = imap_password
-        self.label = label
-        self.processed_label = processed_label
-        self.smtp_sender = smtp_sender
-        self.state_path = state_path or (
-            Path.home() / "logs" / "kindle-email-processed.json"
+        self._imap_server = imap_server
+        self._imap_user = imap_user
+        self._imap_password = imap_password
+        self._label = label
+        self._processed_label = processed_label
+        self._smtp_sender = smtp_sender
+        self._processed_message_store = (
+            processed_message_store or GmailProcessedMessageStore()
         )
-        self.json_store = json_store or JsonDictStore()
-        self.imap_factory = imap_factory or self._default_imap_factory
+        self._imap_factory = imap_factory or self._default_gmail_imap_factory
 
     @staticmethod
-    def _default_imap_factory(server: str) -> ImapClient:
+    def _default_gmail_imap_factory(server: str) -> GmailImapClient:
         return imaplib.IMAP4_SSL(server, ssl_context=ssl.create_default_context())
 
-    def poll(self, *, limit: int = 10, dry_run: bool = False) -> list[DeliveryResult]:
-        if not (self.imap_server and self.imap_user and self.imap_password):
+    def poll_gmail_label_for_kindle(
+        self, *, limit: int = 10, dry_run: bool = False
+    ) -> list[KindleDeliveryOutcome]:
+        """Deliver up to limit unprocessed Gmail messages, preserving state in dry runs."""
+        if not (self._imap_server and self._imap_user and self._imap_password):
             raise RuntimeError(
-                "IMAP_SERVER, IMAP_USER, and IMAP_PASSWORD must be set in .env."
+                "Gmail IMAP configuration missing: IMAP_SERVER, IMAP_USER, and IMAP_PASSWORD"
             )
 
-        processed = self.json_store.load_json_dict(self.state_path)
-        imap = self.imap_factory(self.imap_server)
-        results: list[DeliveryResult] = []
+        imap = self._connect_to_gmail_imap()
+        outcomes: list[KindleDeliveryOutcome] = []
         try:
-            imap.login(self.imap_user, self.imap_password)
-            self._expect_ok(
-                imap.select(_quote_mailbox(self.label)), f"select label {self.label!r}"
-            )
-            status, data = imap.uid("SEARCH", None, "ALL")
-            self._expect_ok((status, data), "search messages")
-            uids = (data[0] or b"").decode().split()
+            self._login_to_gmail_imap(imap)
+            self._select_gmail_label(imap)
+            imap_uids = self._search_gmail_imap_uids(imap)
 
-            for uid in uids:
-                if len(results) >= limit:
+            for imap_uid in imap_uids:
+                if len(outcomes) >= limit:
                     break
-                status, payload = imap.uid("FETCH", uid, "(RFC822)")
-                self._expect_ok((status, payload), f"fetch message {uid}")
-                raw = _first_rfc822_payload(payload)
-                if not raw:
+                raw_message_bytes = self._fetch_gmail_message(imap, imap_uid)
+                if not raw_message_bytes:
                     continue
-                inbox_email = parse_email(uid, raw)
-                key = inbox_email.message_id or inbox_email.uid
-                if processed.get(key):
+                gmail_message = parse_gmail_message_for_kindle(
+                    imap_uid=imap_uid, raw_message_bytes=raw_message_bytes
+                )
+                if self._processed_message_store.has_processed_gmail_message(
+                    message_id=gmail_message.message_id,
+                    imap_uid=gmail_message.imap_uid,
+                ):
                     continue
 
+                outcome = deliver_gmail_message_to_kindle(
+                    gmail_message=gmail_message,
+                    smtp_sender=self._smtp_sender,
+                    dry_run=dry_run,
+                )
+                outcomes.append(outcome)
                 if dry_run:
-                    out_path = (
-                        Path(tempfile.gettempdir())
-                        / f"{sanitize_kindle_filename(inbox_email.subject)}.html"
-                    )
-                    out_path.write_text(inbox_email.html_body, encoding="utf-8")
-                    results.append(
-                        DeliveryResult(inbox_email.subject, "dry-run", str(out_path))
-                    )
-                else:
-                    filename = f"{sanitize_kindle_filename(inbox_email.subject)}.html"
-                    self.smtp_sender.send_attachment(
-                        inbox_email.subject,
-                        inbox_email.html_body.encode("utf-8"),
-                        ("text", "html"),
-                        "html",
-                        filename=filename,
-                    )
-                    self._mark_processed(imap, uid)
-                    processed[key] = inbox_email.subject
-                    self.json_store.save_json_dict(self.state_path, processed)
-                    results.append(DeliveryResult(inbox_email.subject, "email"))
+                    continue
+
+                self._mark_gmail_message_labels_processed(imap, imap_uid)
+                self._processed_message_store.record_processed_gmail_message(
+                    message_id=gmail_message.message_id,
+                    imap_uid=gmail_message.imap_uid,
+                    subject=gmail_message.subject,
+                )
         finally:
             try:
                 imap.logout()
             except Exception:
                 pass
-        return results
+        return outcomes
 
-    def _mark_processed(self, imap: ImapClient, uid: str) -> None:
-        # Gmail IMAP supports X-GM-LABELS. If it fails, local state still prevents duplicates.
-        imap.uid("STORE", uid, "+X-GM-LABELS", f'("{self.processed_label}")')
-        imap.uid("STORE", uid, "-X-GM-LABELS", f'("{self.label}")')
+    def _connect_to_gmail_imap(self) -> GmailImapClient:
+        try:
+            return self._imap_factory(self._imap_server)
+        except Exception as exc:
+            raise RuntimeError(f"Gmail IMAP connection failed: {exc}") from exc
+
+    def _login_to_gmail_imap(self, imap: GmailImapClient) -> None:
+        try:
+            status, data = imap.login(self._imap_user, self._imap_password)
+        except Exception as exc:
+            raise RuntimeError(f"Gmail IMAP login failed: {exc}") from exc
+        if status != "OK":
+            raise RuntimeError(f"Gmail IMAP login failed: {data}")
+
+    def _select_gmail_label(self, imap: GmailImapClient) -> None:
+        try:
+            status, data = imap.select(_quote_gmail_mailbox(self._label))
+        except Exception as exc:
+            raise RuntimeError(f"Gmail IMAP label selection failed: {exc}") from exc
+        if status != "OK":
+            raise RuntimeError(f"Gmail IMAP label selection failed: {data}")
+
+    def _search_gmail_imap_uids(self, imap: GmailImapClient) -> list[GmailImapUid]:
+        try:
+            status, data = imap.uid("SEARCH", None, "ALL")
+        except Exception as exc:
+            raise RuntimeError(f"Gmail IMAP message search failed: {exc}") from exc
+        if status != "OK":
+            raise RuntimeError(f"Gmail IMAP message search failed: {data}")
+        try:
+            return [GmailImapUid(uid) for uid in (data[0] or b"").decode().split()]
+        except (IndexError, UnicodeDecodeError, TypeError) as exc:
+            raise RuntimeError(
+                f"Gmail IMAP message search failed: malformed UID response: {exc}"
+            ) from exc
 
     @staticmethod
-    def _expect_ok(response, action: str) -> None:
-        status, data = response
+    def _fetch_gmail_message(
+        imap: GmailImapClient, imap_uid: GmailImapUid
+    ) -> bytes | None:
+        try:
+            status, payload = imap.uid("FETCH", imap_uid, "(RFC822)")
+        except Exception as exc:
+            raise RuntimeError(
+                f"Gmail IMAP message fetch failed: UID {imap_uid}: {exc}"
+            ) from exc
         if status != "OK":
-            raise RuntimeError(f"Could not {action}: {data}")
+            raise RuntimeError(
+                f"Gmail IMAP message fetch failed: UID {imap_uid}: {payload}"
+            )
+        try:
+            return _first_gmail_rfc822_payload(payload)
+        except TypeError as exc:
+            raise RuntimeError(
+                f"Gmail IMAP message fetch failed: UID {imap_uid}: malformed payload: {exc}"
+            ) from exc
+
+    def _mark_gmail_message_labels_processed(
+        self, imap: GmailImapClient, imap_uid: GmailImapUid
+    ) -> None:
+        try:
+            add_status, add_data = imap.uid(
+                "STORE", imap_uid, "+X-GM-LABELS", f'("{self._processed_label}")'
+            )
+            remove_status, remove_data = imap.uid(
+                "STORE", imap_uid, "-X-GM-LABELS", f'("{self._label}")'
+            )
+            if add_status != "OK" or remove_status != "OK":
+                print(
+                    "Gmail IMAP processed-label update failed: "
+                    f"UID {imap_uid}: {add_data!r}; {remove_data!r}",
+                    file=sys.stderr,
+                )
+        except Exception as exc:
+            # Local processed-message state remains the duplicate-delivery guard.
+            print(
+                f"Gmail IMAP processed-label update failed: UID {imap_uid}: {exc}",
+                file=sys.stderr,
+            )
 
 
-def parse_email(uid: str, raw_bytes: bytes) -> InboxEmail:
-    msg = email.message_from_bytes(raw_bytes)
-    subject = _decode_header(msg.get("Subject")) or "Email"
-    sender = _decode_header(msg.get("From"))
-    date = _decode_header(msg.get("Date"))
-    message_id = (msg.get("Message-ID") or "").strip()
-    body = _extract_body(msg)
-    html_body = _render_email_html(subject=subject, sender=sender, date=date, body=body)
-    return InboxEmail(uid, subject, sender, date, message_id, html_body)
-
-
-def _extract_body(msg: Message) -> str:
-    html_part = None
-    text_part = None
-    if msg.is_multipart():
-        for part in msg.walk():
-            if part.get_content_maintype() == "multipart":
-                continue
-            disposition = (part.get("Content-Disposition") or "").lower()
-            if "attachment" in disposition:
-                continue
-            content_type = part.get_content_type()
-            decoded = _decode_part(part)
-            if content_type == "text/html" and decoded and html_part is None:
-                html_part = _clean_email_html(decoded)
-            elif content_type == "text/plain" and decoded and text_part is None:
-                text_part = _plain_text_to_html(decoded)
-    else:
-        decoded = _decode_part(msg)
-        if msg.get_content_type() == "text/html":
-            html_part = _clean_email_html(decoded)
-        else:
-            text_part = _plain_text_to_html(decoded)
-    return html_part or text_part or "<p>(No readable email body found.)</p>"
-
-
-def _decode_part(part: Message) -> str:
-    payload = part.get_payload(decode=True)
-    if payload is None:
-        payload = part.get_payload()
-        if isinstance(payload, str):
-            return payload
-        return ""
-    charset = part.get_content_charset() or "utf-8"
-    try:
-        return payload.decode(charset, errors="replace")
-    except LookupError:
-        return payload.decode("utf-8", errors="replace")
-
-
-def _decode_header(value: str | None) -> str:
-    if not value:
-        return ""
-    parts = []
-    for chunk, charset in email.header.decode_header(value):
-        if isinstance(chunk, bytes):
-            parts.append(chunk.decode(charset or "utf-8", errors="replace"))
-        else:
-            parts.append(chunk)
-    return "".join(parts).strip()
-
-
-def _clean_email_html(value: str) -> str:
-    value = re.sub(
-        r"<script\b[^>]*>.*?</script>", "", value, flags=re.IGNORECASE | re.DOTALL
-    )
-    value = re.sub(
-        r"<style\b[^>]*>.*?</style>", "", value, flags=re.IGNORECASE | re.DOTALL
-    )
-    body_match = re.search(
-        r"<body\b[^>]*>(.*?)</body>", value, flags=re.IGNORECASE | re.DOTALL
-    )
-    value = body_match.group(1) if body_match else value
-    value = re.sub(
-        r"\s(on\w+)=([\"']).*?\2", "", value, flags=re.IGNORECASE | re.DOTALL
-    )
-    return value.strip()
-
-
-def _plain_text_to_html(value: str) -> str:
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", value) if p.strip()]
-    if not paragraphs:
-        return ""
-    return "\n".join(
-        f"<p>{html_escape(p).replace(chr(10), '<br/>')}</p>" for p in paragraphs
-    )
-
-
-def _render_email_html(*, subject: str, sender: str, date: str, body: str) -> str:
-    meta = "".join(
-        f"<p><strong>{label}:</strong> {html_escape(value)}</p>"
-        for label, value in (("From", sender), ("Date", date))
-        if value
-    )
-    header = f"<section>{meta}</section><hr/>" if meta else ""
-    return wrap_html(subject, header + body)
-
-
-def _first_rfc822_payload(payload) -> bytes | None:
+def _first_gmail_rfc822_payload(payload) -> bytes | None:
     for item in payload:
         if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], bytes):
             return item[1]
     return None
 
 
-def _quote_mailbox(mailbox: str) -> str:
+def _quote_gmail_mailbox(mailbox: str) -> str:
     escaped = mailbox.replace('"', '\\"')
     return f'"{escaped}"'
 
 
-def load_gmail_poller() -> GmailLabelPoller:
-    return GmailLabelPoller(
+def load_gmail_to_kindle_poller() -> GmailToKindlePoller:
+    """Build the Gmail-to-Kindle poller from IMAP and SMTP environment variables."""
+    return GmailToKindlePoller(
         imap_server=os.getenv("IMAP_SERVER", "imap.gmail.com"),
         imap_user=os.getenv("IMAP_USER", os.getenv("SMTP_USER", "")),
         imap_password=os.getenv("IMAP_PASSWORD", os.getenv("SMTP_PASSWORD", "")),
         label=os.getenv("KINDLE_GMAIL_LABEL", "Kindle"),
         processed_label=os.getenv("KINDLE_PROCESSED_LABEL", "Kindle/Sent"),
-        smtp_sender=SmtpSender(
+        smtp_sender=KindleSmtpSender(
             kindle_email=os.getenv("KINDLE_EMAIL", ""),
             smtp_server=os.getenv("SMTP_SERVER"),
             smtp_port=int(os.getenv("SMTP_PORT", "587")),
