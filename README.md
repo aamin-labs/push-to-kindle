@@ -138,3 +138,18 @@ The wrapper checks Alfred's argv first. If `$1` is a selected file, it sends tha
 ## License
 
 MIT
+
+## Remove retired local integrations
+
+Bear integration, highlight sync, and Kindle Manager have been removed. Old Alfred triggers that pass `--save-to-bear` or the second argument `bear` now fail with an alert. Remove those triggers or the extra argument.
+
+An old highlight-sync LaunchAgent can remain installed outside this repository. To stop it and move its plist to recoverable Trash, run in Terminal:
+
+```bash
+launchctl bootout "gui/$(id -u)/com.aamin.kindle-sync"
+if [ -f "$HOME/Library/LaunchAgents/com.aamin.kindle-sync.plist" ]; then
+    mv "$HOME/Library/LaunchAgents/com.aamin.kindle-sync.plist" "$HOME/.Trash/com.aamin.kindle-sync.$(date +%Y%m%d-%H%M%S).plist"
+fi
+```
+
+If the job is already unloaded, `bootout` reports that the service was not found. The plist still needs moving to prevent loading at the next login. Existing notes, highlights, and log files are preserved.

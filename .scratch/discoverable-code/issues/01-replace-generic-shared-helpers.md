@@ -4,7 +4,9 @@
 
 **Blocked by:** None — can start immediately.
 
-**Status:** completed
+**Status:** historical. The checklist below records the original implementation, not current behavior.
+
+Bear callback adapters and their tests were removed on 2026-10-17. JSON dictionary storage remains in use for Gmail processed-message tracking. See [the current feature map](../../../docs/feature-map.md).
 
 - [x] JSON state and Bear callbacks each have one domain-named module.
 - [x] Bear note operations use typed IDs and keyword-only semantic arguments.

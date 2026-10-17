@@ -24,7 +24,7 @@ The default state file is `~/logs/kindle-email-processed.json`. [test_json_dict_
 
 | Feature | Entry point | Current behavior | Existing automated checks |
 | --- | --- | --- | --- |
-| Send from Alfred using a selected file, active Brave URL, or clipboard | [alfred_push_to_kindle.sh](../alfred_push_to_kindle.sh) | Selected files use file delivery. Otherwise, Brave falls back to clipboard. macOS alerts report command outcome. | No wrapper integration tests |
+| Send from Alfred using a selected file, active Brave URL, or clipboard | [alfred_push_to_kindle.sh](../alfred_push_to_kindle.sh) | Selected files use file delivery. Otherwise, Brave falls back to clipboard. macOS alerts report command outcome. Retired Bear arguments fail before sending. | [test_alfred_push_to_kindle.py](../test_alfred_push_to_kindle.py) checks retired arguments with mocked macOS commands and sender. |
 | Send an iPhone Shortcut URL through SSH to the Mac mini | [iphone_push_to_kindle.sh](../iphone_push_to_kindle.sh) | Accepts the quoted URL argument, sets Homebrew PATH, invokes article delivery, and logs to `~/logs/iphone-push-to-kindle.log`. | No SSH or Shortcut integration tests |
 | Schedule Gmail polling through launchd | Examples in [README](../README.md) | Setup guidance exists. No launchd plist is tracked in this repo. Installation and live jobs are unverified here. | None |
 
@@ -34,4 +34,4 @@ The root test suite runs with `python3 -m unittest discover -v` after dependenci
 
 The current [CI workflow](../.github/workflows/ci.yml) only compiles `send_to_kindle.py`. It does not run the unit suite.
 
-After removal of the unused integrations on 2026-10-17, all 31 remaining unit tests passed. A local HTML dry-run also produced a preview through the real CLI. Live checks require the relevant service, device, or macOS app. A successful command or SMTP send does not prove that Amazon delivered the document to the Kindle.
+After removal of the unused integrations on 2026-10-17, all 32 remaining unit tests passed. A local HTML dry-run also produced a preview through the real CLI. Live checks require the relevant service, device, or macOS app. A successful command or SMTP send does not prove that Amazon delivered the document to the Kindle.

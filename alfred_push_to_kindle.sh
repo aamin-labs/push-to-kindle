@@ -1,5 +1,18 @@
 #!/bin/bash
 
+for arg in "$@"; do
+    if [[ "$arg" == "--save-to-bear" || "${2:-}" == "bear" ]]; then
+        message="Bear support was removed. Remove the old Bear trigger or its extra argument in Alfred."
+        echo "$message" >&2
+        osascript - "$message" <<'APPLESCRIPT'
+on run argv
+    display alert "Push to Kindle Failed" message (item 1 of argv) as critical
+end run
+APPLESCRIPT
+        exit 64
+    fi
+done
+
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON="$PROJECT_DIR/.venv/bin/python3"
 
