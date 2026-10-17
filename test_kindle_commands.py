@@ -1,5 +1,8 @@
 import contextlib
 import io
+import os
+import subprocess
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -23,6 +26,53 @@ class KindleCommandEnvironmentTests(unittest.TestCase):
         )
 
 
+class KindleCommandPreviewTests(unittest.TestCase):
+    def test_real_html_cli_preserves_separate_previews_without_credentials(self):
+        repository = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "input.html"
+            source.write_text("<p>Offline preview check</p>", encoding="utf-8")
+            output = root / "preview output"
+            environment = dict(
+                os.environ,
+                KINDLE_EMAIL="",
+                SMTP_SERVER="",
+                SMTP_USER="",
+                SMTP_PASSWORD="",
+                SMTP_PORT="587",
+            )
+            command = [
+                sys.executable,
+                str(repository / "send_to_kindle.py"),
+                "--html-file",
+                str(source),
+                "--title",
+                "CLI preview",
+                "--dry-run",
+                "--output-dir",
+                str(output),
+            ]
+            for _ in range(2):
+                result = subprocess.run(
+                    command,
+                    cwd=root,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn("Dry run", result.stdout)
+            previews = list(output.glob("*/CLI preview.html"))
+            self.assertEqual(2, len(previews))
+            for path in previews:
+                self.assertIn("Offline preview check", path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                "<p>Offline preview check</p>", source.read_text(encoding="utf-8")
+            )
+
+
 class KindleCommandFailureTests(unittest.TestCase):
     @staticmethod
     def run_failing_command(main, argv):
@@ -31,6 +81,27 @@ class KindleCommandFailureTests(unittest.TestCase):
             with unittest.TestCase().assertRaises(SystemExit) as raised:
                 main()
         return raised.exception.code, stderr.getvalue()
+
+    def test_output_directory_requires_dry_run_before_loading_services(self):
+        for module, factory, arguments in (
+            (
+                send_to_kindle,
+                "load_kindle_delivery_service",
+                ["https://example.com/article"],
+            ),
+            (poll_gmail_to_kindle, "load_gmail_to_kindle_poller", []),
+        ):
+            with (
+                self.subTest(command=module.__name__),
+                patch.object(module, factory) as load,
+            ):
+                status, message = self.run_failing_command(
+                    module.main,
+                    [module.__name__, *arguments, "--output-dir", "/tmp/previews"],
+                )
+                self.assertEqual(2, status)
+                self.assertIn("--output-dir requires --dry-run", message)
+                load.assert_not_called()
 
     @patch("send_to_kindle.load_kindle_delivery_service")
     def test_article_command_has_searchable_failure_prefix(self, load_service):

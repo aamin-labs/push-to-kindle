@@ -10,9 +10,9 @@ from typing import Literal
 
 from article_extraction import KindleExtractedArticle
 from kindle_epub_conversion import convert_markdown_to_kindle_epub
-from kindle_filename import sanitize_kindle_filename
 from kindle_html_rendering import render_kindle_html_document
 from kindle_markdown_rendering import render_markdown_for_kindle
+from kindle_preview_output import KindlePreviewWriter
 from kindle_smtp_sender import KindleSmtpSender
 
 
@@ -65,6 +65,7 @@ class KindleDeliveryService:
         *,
         include_images: bool = True,
         dry_run: bool = False,
+        preview_directory: Path | None = None,
     ) -> KindleDeliveryOutcome:
         """Extract and send a URL to Kindle, or write its dry-run preview."""
         print(f"Fetching: {url}")
@@ -72,7 +73,9 @@ class KindleDeliveryService:
             url, include_images=include_images
         )
         print(f"Extracted: {article.title!r}")
-        return self._deliver(article, dry_run=dry_run)
+        return self._deliver(
+            article, dry_run=dry_run, preview_directory=preview_directory
+        )
 
     def deliver_html_file_to_kindle(
         self,
@@ -80,13 +83,16 @@ class KindleDeliveryService:
         *,
         title_override: str | None = None,
         dry_run: bool = False,
+        preview_directory: Path | None = None,
     ) -> KindleDeliveryOutcome:
         """Extract and send a local HTML file to Kindle, or write its preview."""
         print(f"Reading: {path}")
         article = self._extractor.prepare_local_html_for_kindle(
             path, title_override=title_override
         )
-        return self._deliver(article, dry_run=dry_run)
+        return self._deliver(
+            article, dry_run=dry_run, preview_directory=preview_directory
+        )
 
     def deliver_file_to_kindle(
         self, path: str, *, dry_run: bool = False
@@ -120,12 +126,16 @@ class KindleDeliveryService:
         )
 
     def _deliver(
-        self, article: KindleExtractedArticle, *, dry_run: bool
+        self,
+        article: KindleExtractedArticle,
+        *,
+        dry_run: bool,
+        preview_directory: Path | None,
     ) -> KindleDeliveryOutcome:
         if article.delivery_format == "epub":
             if dry_run:
                 out_path = self._write_preview(
-                    article.title, article.markdown_content, "md"
+                    article.title, article.markdown_content, "md", preview_directory
                 )
                 return KindlePreviewDelivery(
                     title=article.title,
@@ -150,7 +160,9 @@ class KindleDeliveryService:
                 author=article.author,
             )
             if dry_run:
-                out_path = self._write_preview(article.title, html, "html")
+                out_path = self._write_preview(
+                    article.title, html, "html", preview_directory
+                )
                 return KindlePreviewDelivery(
                     title=article.title,
                     preview_format="html",
@@ -171,9 +183,13 @@ class KindleDeliveryService:
         )
 
     @staticmethod
-    def _write_preview(title: str, content: str, extension: str) -> Path:
-        out_path = Path(f"{sanitize_kindle_filename(title)}.{extension}").resolve()
-        out_path.write_text(content, encoding="utf-8")
+    def _write_preview(
+        title: str, content: str, extension: str, preview_directory: Path | None
+    ) -> Path:
+        writer = KindlePreviewWriter(
+            preview_directory if preview_directory is not None else Path.cwd()
+        )
+        out_path = writer.write_kindle_preview(title, content, extension)
         if extension == "html":
             print(f"Dry run — saved to: {out_path}")
             print("Open the file to preview how it will appear on Kindle.")

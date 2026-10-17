@@ -182,6 +182,52 @@ class GmailToKindleTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, f"^{prefix}"):
                     poller.poll_gmail_label_for_kindle()
 
+    def test_same_subject_previews_are_distinct_within_and_between_polls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "previews"
+            state = Path(tmp) / "processed.json"
+            fake_imap = FakeImap(
+                {
+                    "101": _raw_email(
+                        subject="Same", html="<p>First</p>", message_id="<1>"
+                    ),
+                    "102": _raw_email(
+                        subject="Same", html="<p>Second</p>", message_id="<2>"
+                    ),
+                }
+            )
+            smtp = FakeSmtpSender()
+            poller = GmailToKindlePoller(
+                imap_server="imap.gmail.com",
+                imap_user="me@gmail.com",
+                imap_password="secret",
+                smtp_sender=smtp,
+                processed_message_store=GmailProcessedMessageStore(state_path=state),
+                imap_factory=lambda server: fake_imap,
+            )
+            first = poller.poll_gmail_label_for_kindle(
+                dry_run=True, preview_directory=root
+            )
+            again = poller.poll_gmail_label_for_kindle(
+                dry_run=True, preview_directory=root
+            )
+
+            paths = [result.preview_path for result in first + again]
+            self.assertEqual(4, len(set(paths)))
+            self.assertEqual(first[0].preview_path.parent, first[1].preview_path.parent)
+            self.assertNotEqual(
+                first[0].preview_path.parent, again[0].preview_path.parent
+            )
+            for path in paths:
+                self.assertEqual(root.resolve(), path.parent.parent)
+            self.assertIn("<p>First</p>", paths[0].read_text(encoding="utf-8"))
+            self.assertIn("<p>Second</p>", paths[1].read_text(encoding="utf-8"))
+            self.assertFalse(state.exists())
+            self.assertEqual([], smtp.sent)
+            self.assertFalse(
+                any(call[:2] == ("uid", "STORE") for call in fake_imap.calls)
+            )
+
     def test_poll_dry_run_writes_preview_without_sending_or_marking_processed(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake_imap = FakeImap({"101": _raw_email(subject="Preview")})
@@ -209,7 +255,8 @@ class GmailToKindleTests(unittest.TestCase):
             self.assertEqual("html", results[0].preview_format)
             self.assertTrue(results[0].preview_path.exists())
             self.assertEqual(
-                Path(tempfile.gettempdir()), results[0].preview_path.parent
+                Path(tempfile.gettempdir()).resolve(),
+                results[0].preview_path.parent.parent,
             )
             self.assertFalse((Path(tmp) / "Preview.html").exists())
             self.assertEqual([], smtp.sent)

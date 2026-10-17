@@ -3,11 +3,13 @@ repos:
     hooks:
       - id: ruff-check
         name: ruff check
-        entry: /Users/aamin/.local/bin/ruff check --fix
-        language: system
+        entry: ruff check --fix
+        language: python
+        additional_dependencies: [ruff==0.15.17]
         types_or: [python, pyi]
       - id: ruff-format
         name: ruff format
-        entry: /Users/aamin/.local/bin/ruff format
-        language: system
+        entry: ruff format
+        language: python
+        additional_dependencies: [ruff==0.15.17]
         types_or: [python, pyi]

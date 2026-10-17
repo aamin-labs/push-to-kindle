@@ -2,6 +2,7 @@
 """Send Gmail messages labelled for Kindle as HTML attachments."""
 
 import argparse
+from pathlib import Path
 
 from gmail_to_kindle import load_gmail_to_kindle_poller
 from kindle_cli_environment import load_kindle_command_environment
@@ -17,13 +18,25 @@ def main() -> None:
         "--limit", type=int, default=10, help="Maximum labelled emails to process"
     )
     parser.add_argument(
-        "--dry-run", action="store_true", help="Write HTML previews instead of sending"
+        "--dry-run",
+        action="store_true",
+        help="Read Gmail over IMAP and write previews without sending or changing labels/state",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="Parent directory for a unique preview run directory; requires --dry-run",
     )
     args = parser.parse_args()
 
+    if args.output_dir is not None and not args.dry_run:
+        parser.error("--output-dir requires --dry-run")
+
     try:
         results = load_gmail_to_kindle_poller().poll_gmail_label_for_kindle(
-            limit=args.limit, dry_run=args.dry_run
+            limit=args.limit,
+            dry_run=args.dry_run,
+            preview_directory=args.output_dir,
         )
     except Exception as exc:
         parser.exit(

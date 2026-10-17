@@ -6,7 +6,6 @@ import imaplib
 import os
 import ssl
 import sys
-import tempfile
 from pathlib import Path
 from typing import Protocol
 
@@ -22,6 +21,7 @@ from kindle_delivery import (
     KindleSentDelivery,
 )
 from kindle_filename import sanitize_kindle_filename
+from kindle_preview_output import KindlePreviewWriter
 from kindle_smtp_sender import KindleSmtpSender
 
 
@@ -42,14 +42,14 @@ def deliver_gmail_message_to_kindle(
     gmail_message: GmailKindleMessage,
     smtp_sender: KindleSmtpSender,
     dry_run: bool,
+    preview_writer: KindlePreviewWriter | None = None,
 ) -> KindleDeliveryOutcome:
     """Send one parsed Gmail message to Kindle or write its temporary HTML preview."""
     if dry_run:
-        preview_path = (
-            Path(tempfile.gettempdir())
-            / f"{sanitize_kindle_filename(gmail_message.subject)}.html"
+        writer = preview_writer if preview_writer is not None else KindlePreviewWriter()
+        preview_path = writer.write_kindle_preview(
+            gmail_message.subject, gmail_message.html_body, "html"
         )
-        preview_path.write_text(gmail_message.html_body, encoding="utf-8")
         return KindlePreviewDelivery(
             title=gmail_message.subject,
             preview_format="html",
@@ -98,7 +98,11 @@ class GmailToKindlePoller:
         return imaplib.IMAP4_SSL(server, ssl_context=ssl.create_default_context())
 
     def poll_gmail_label_for_kindle(
-        self, *, limit: int = 10, dry_run: bool = False
+        self,
+        *,
+        limit: int = 10,
+        dry_run: bool = False,
+        preview_directory: Path | None = None,
     ) -> list[KindleDeliveryOutcome]:
         """Deliver up to limit unprocessed Gmail messages, preserving state in dry runs."""
         if not (self._imap_server and self._imap_user and self._imap_password):
@@ -108,6 +112,7 @@ class GmailToKindlePoller:
 
         imap = self._connect_to_gmail_imap()
         outcomes: list[KindleDeliveryOutcome] = []
+        preview_writer = None
         try:
             self._login_to_gmail_imap(imap)
             self._select_gmail_label(imap)
@@ -128,10 +133,13 @@ class GmailToKindlePoller:
                 ):
                     continue
 
+                if dry_run and preview_writer is None:
+                    preview_writer = KindlePreviewWriter(preview_directory)
                 outcome = deliver_gmail_message_to_kindle(
                     gmail_message=gmail_message,
                     smtp_sender=self._smtp_sender,
                     dry_run=dry_run,
+                    preview_writer=preview_writer,
                 )
                 outcomes.append(outcome)
                 if dry_run:

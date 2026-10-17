@@ -8,7 +8,7 @@ tags: [unittest, test-discovery, colocated-tests]
 
 ## Context
 
-This repository has colocated `test_*.py` files at its root while older workflow tests remain under `tests/`. Running `python3 -m unittest discover -v` initially found only the root tests.
+At the time of this fix, the repository had colocated `test_*.py` files at its root while older workflow tests remained under `tests/`. Running `python3 -m unittest discover -v` initially found only the root tests.
 
 ## Cause
 
@@ -16,7 +16,7 @@ Python's standard `unittest` discovery recurses into importable packages. Withou
 
 ## Resolution
 
-Keep `tests/__init__.py` until every workflow test is colocated. The package marker lets one command discover both locations:
+During that migration, `tests/__init__.py` kept the nested workflow tests discoverable. The package marker lets one command discover both locations:
 
 ```bash
 python3 -m unittest discover -v
@@ -24,8 +24,12 @@ python3 -m unittest discover -v
 
 ## Verification
 
-The command discovers and passes all 29 current tests, including root modules such as `test_article_extraction.py` and package modules such as `tests.test_gmail_to_kindle`.
+At the time of the fix, the command discovered and passed all 29 tests, including root modules such as `test_article_extraction.py` and package modules such as `tests.test_gmail_to_kindle`.
 
 ## Prevention
 
 When moving tests incrementally, run discovery from the repository root rather than validating the old and new locations separately.
+
+## Current layout
+
+The workflow tests are now colocated at the root. Use `.venv/bin/python3 -m unittest discover -v` for the current suite. See [the feature map](../feature-map.md) for current coverage and integration boundaries. The counts and package paths above describe the historical fix.

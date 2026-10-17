@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -139,6 +140,51 @@ class KindleDeliveryTests(unittest.TestCase):
         self.assertEqual("html", result.preview_format)
         self.assertTrue(result.preview_path.name.endswith("Preview.html"))
         self.assertTrue(result.preview_path.exists())
+        self.assertEqual([], self.smtp.sent)
+        again = self.service.deliver_html_file_to_kindle(
+            "article.html", title_override="Preview", dry_run=True
+        )
+        self.assertNotEqual(result.preview_path, again.preview_path)
+        self.assertEqual(Path.cwd(), result.preview_path.parent.parent)
+        self.assertTrue(result.preview_path.exists())
+
+    def test_concurrent_previews_preserve_existing_files_and_each_other(self):
+        output_directory = Path(self.tmpdir.name) / "previews"
+        output_directory.mkdir()
+        existing = output_directory / "Preview.html"
+        existing.write_text("keep me", encoding="utf-8")
+
+        def preview(_):
+            return self.service.deliver_html_file_to_kindle(
+                "article.html",
+                title_override="Preview",
+                dry_run=True,
+                preview_directory=output_directory,
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(preview, range(4)))
+
+        paths = [result.preview_path for result in results]
+        self.assertEqual(4, len(set(paths)))
+        self.assertEqual(4, len({path.parent for path in paths}))
+        for path in paths:
+            self.assertEqual(output_directory.resolve(), path.parent.parent)
+            self.assertIn("<p>Local</p>", path.read_text(encoding="utf-8"))
+        self.assertEqual("keep me", existing.read_text(encoding="utf-8"))
+        self.assertEqual([], self.smtp.sent)
+
+    def test_epub_preview_uses_requested_directory_without_conversion(self):
+        with patch.object(self.service, "_epub_converter") as converter:
+            result = self.service.deliver_url_to_kindle(
+                "https://x.com/example/status/1",
+                dry_run=True,
+                preview_directory=Path(self.tmpdir.name) / "previews",
+            )
+        self.assertEqual("markdown", result.preview_format)
+        self.assertEqual("# Thread", result.preview_path.read_text(encoding="utf-8"))
+        self.assertEqual("previews", result.preview_path.parent.parent.name)
+        converter.assert_not_called()
         self.assertEqual([], self.smtp.sent)
 
     def test_deliver_file_sends_exact_bytes_and_preserves_filename(self):

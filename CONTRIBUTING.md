@@ -1,56 +1,62 @@
 # Contributing to push-to-kindle
 
-Thank you for your interest in contributing!
+## Set up development tools
 
-## Getting Started
+Use Python 3.10 or newer. Run these commands from the repository root:
 
-1. Fork the repository
-2. Clone your fork:
-   ```bash
-   git clone https://github.com/your-username/push-to-kindle.git
-   cd push-to-kindle
-   ```
-3. Install dependencies:
-   ```bash
-   python3 -m venv .venv && source .venv/bin/activate
-   pip install -r requirements.txt
-   ```
-4. Copy `.env.example` to `.env` and fill in your values:
-   ```bash
-   cp .env.example .env
-   ```
+```bash
+python3 -m venv .venv
+.venv/bin/python3 -m pip install -r requirements-dev.txt
+.venv/bin/pre-commit install
+```
 
-## Making Changes
+Tests and local HTML previews need no credentials. For live operations, use `.env.example` as the configuration template. Keep `.env` private.
 
-1. Create a branch for your change:
-   ```bash
-   git checkout -b feature/your-feature-name
-   ```
-2. Make your changes
-3. Verify the script still works end-to-end with a test URL
-4. Commit your changes with a clear message:
-   ```bash
-   git commit -m "Add feature: short description"
-   ```
-5. Push your branch and open a pull request:
-   ```bash
-   git push origin feature/your-feature-name
-   ```
+## Make a change
 
-## Pull Request Guidelines
+Work on `main` and keep each change bounded. Use [the feature map](docs/feature-map.md) to find the owning module and its tests.
 
-- Keep PRs focused — one feature or fix per PR
-- Describe what your change does and why in the PR description
-- If your change fixes a bug, reference the issue number
+Run the closest test module during development, for example:
 
-## Reporting Issues
+```bash
+.venv/bin/python3 -m unittest test_kindle_delivery -v
+```
 
-Open an issue on GitHub with:
-- A clear description of the problem
-- Steps to reproduce it
-- Expected vs. actual behavior
-- Your environment (OS, Python version, etc.)
+Before committing, run:
+
+```bash
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+.venv/bin/python3 -m unittest discover -v
+```
+
+The full suite includes a real CLI smoke check using local HTML and temporary output directories. It uses fake SMTP and IMAP services for delivery tests. No live credentials, network access, or Kindle device are needed.
+
+CI runs these lint, format, and test checks on Python 3.10 and 3.12. There is no configured static type checker. Keep new signatures annotated and do not describe compilation or lint as typechecking.
+
+Commit with a Conventional Commit message:
+
+```bash
+git commit -m "fix: preserve separate Kindle previews"
+```
+
+## Verify a local preview manually
+
+Create a local HTML file containing `<p>Preview check</p>`, then run:
+
+```bash
+.venv/bin/python3 send_to_kindle.py --html-file /path/to/input.html \
+  --title "Preview check" --dry-run --output-dir /tmp/kindle-review
+```
+
+Open the printed path. Each run creates a unique child directory. Existing previews remain intact. Avoid remote assets in the fixture when checking offline behavior.
+
+URL previews fetch websites. Gmail previews log into IMAP and read mail, while preserving labels and processed-message state. Live sends and account checks are separate, explicitly authorized validation steps. SMTP acceptance does not establish Kindle receipt.
+
+## Report issues
+
+Include the command, expected behavior, actual error, Python version, and operating system. Remove credentials and private email content before sharing logs.
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the [MIT License](LICENSE).
+Contributions use the [MIT License](LICENSE).

@@ -43,3 +43,6 @@ htmlcov/
 # Type checking
 .mypy_cache/
 .ruff_cache/
+
+# Generated preview runs
+kindle-preview-*/

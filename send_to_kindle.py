@@ -2,6 +2,7 @@
 """Send a web article to Kindle via Amazon's Personal Documents Service."""
 
 import argparse
+from pathlib import Path
 
 from article_extraction import KindleArticleExtractor
 from kindle_cli_environment import load_kindle_command_environment
@@ -26,14 +27,22 @@ def main() -> None:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Extract and save HTML locally without sending",
+        help="Write an HTML or Markdown preview without sending; URLs still use network",
     )
     parser.add_argument(
         "--no-images",
         action="store_true",
         help="Skip downloading and embedding images",
     )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="Parent directory for a unique preview run directory; requires --dry-run",
+    )
     args = parser.parse_args()
+
+    if args.output_dir is not None and not args.dry_run:
+        parser.error("--output-dir requires --dry-run")
 
     if not args.html_file and not args.url:
         parser.error("provide a URL or --html-file PATH")
@@ -45,12 +54,14 @@ def main() -> None:
                 args.html_file,
                 title_override=args.title,
                 dry_run=args.dry_run,
+                preview_directory=args.output_dir,
             )
         else:
             service.deliver_url_to_kindle(
                 args.url,
                 include_images=not args.no_images,
                 dry_run=args.dry_run,
+                preview_directory=args.output_dir,
             )
     except Exception as exc:
         parser.exit(

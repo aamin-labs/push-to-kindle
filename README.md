@@ -7,7 +7,7 @@ See the [feature map](docs/feature-map.md) for implemented workflows, source fil
 ## Installation
 
 ```bash
-git clone https://github.com/your-username/push-to-kindle.git
+git clone https://github.com/aamin-labs/push-to-kindle.git
 cd push-to-kindle
 ./setup.sh
 ```
@@ -40,8 +40,8 @@ python3 send_to_kindle.py "https://example.com/article"
 # Skip image downloading for faster sends
 python3 send_to_kindle.py --no-images "https://example.com/article"
 
-# Preview extraction locally without sending
-python3 send_to_kindle.py --dry-run "https://example.com/article"
+# Preview extraction without sending; still fetches the website
+python3 send_to_kindle.py --dry-run --output-dir /tmp/kindle-review "https://example.com/article"
 
 # Send a local file directly to Kindle
 python3 send_file_to_kindle.py "/path/to/book.pdf"
@@ -49,11 +49,24 @@ python3 send_file_to_kindle.py "/path/to/book.pdf"
 # Send emails labelled "Kindle" in Gmail
 python3 poll_gmail_to_kindle.py
 
-# Preview labelled emails locally without sending
+# Preview labelled emails without sending; still logs into Gmail
 python3 poll_gmail_to_kindle.py --dry-run
 ```
 
 The article is extracted, wrapped in a clean HTML document, and delivered to your Kindle. It appears on your device within a minute or two.
+
+## Preview behavior
+
+Article and Gmail commands accept `--output-dir PATH` with `--dry-run`. Each invocation creates a unique `kindle-preview-*` child directory and reports the actual preview paths. Equal email subjects get distinct filenames within a poll. Existing previews are preserved. Without `--output-dir`, articles use the current directory and Gmail uses the system temporary directory as the parent.
+
+| Dry-run input | Reads and output | External effects |
+| --- | --- | --- |
+| Article URL | Fetches the article and optional images; writes HTML or Markdown | Website requests, no SMTP. EPUB preview does not run pandoc. |
+| Local HTML | Reads a local fragment and writes HTML | No SMTP. Use HTML without remote assets for offline checks. |
+| Local file | Reads/validates the source and prepares Markdown conversion when needed; reports the source path | No SMTP or separate rendered preview |
+| Gmail label | Logs into IMAP, fetches messages, reads processed-state tracking, and writes HTML previews | No SMTP, processed-label updates, or processed-state writes |
+
+Dry-run is not an offline guarantee. A successful send means SMTP submission, not verified Kindle receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for offline verification.
 
 ## Gmail label workflow
 
@@ -131,7 +144,7 @@ The wrapper checks Alfred's argv first. If `$1` is a selected file, it sends tha
 
 ## Requirements
 
-- Python 3.9+
+- Python 3.10+
 - SMTP credentials for the sender account
 - Amazon Kindle with Personal Documents enabled
 
