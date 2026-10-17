@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Literal
 
 from article_extraction import KindleExtractedArticle
-from kindle_article_metadata import KindleArticleMetadataStore
 from kindle_epub_conversion import convert_markdown_to_kindle_epub
 from kindle_filename import sanitize_kindle_filename
 from kindle_html_rendering import render_kindle_html_document
@@ -47,19 +46,17 @@ class _KindleFileAttachment:
 
 
 class KindleDeliveryService:
-    """Orchestrate extraction, rendering, metadata, and Kindle sending."""
+    """Orchestrate extraction, rendering, and Kindle sending."""
 
     def __init__(
         self,
         extractor,
         smtp_sender: KindleSmtpSender,
-        metadata_store: KindleArticleMetadataStore | None = None,
         *,
         epub_converter=convert_markdown_to_kindle_epub,
     ):
         self._extractor = extractor
         self._smtp_sender = smtp_sender
-        self._metadata_store = metadata_store or KindleArticleMetadataStore()
         self._epub_converter = epub_converter
 
     def deliver_url_to_kindle(
@@ -167,9 +164,6 @@ class KindleDeliveryService:
                 extension="html",
             )
 
-        self._metadata_store.save_kindle_article_snippet(
-            title=article.title, markdown=article.markdown_content
-        )
         print(f"Sent to Kindle: {article.title}")
         return KindleSentDelivery(
             title=article.title,

@@ -2,10 +2,9 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from article_extraction import KindleEpubArticle, KindleHtmlArticle
-from json_dict_store import JsonDictStore
-from kindle_article_metadata import KindleArticleMetadataStore
 from kindle_delivery import (
     KindleDeliveryService,
     KindlePreviewDelivery,
@@ -73,18 +72,13 @@ class KindleDeliveryTests(unittest.TestCase):
 
         self.extractor = FakeExtractor()
         self.smtp = FakeSmtpSender()
-        self.metadata_store = KindleArticleMetadataStore(
-            json_store=JsonDictStore(),
-            snippets_path=Path(self.tmpdir.name) / "snippets.json",
-        )
         self.service = KindleDeliveryService(
             extractor=self.extractor,
             smtp_sender=self.smtp,
-            metadata_store=self.metadata_store,
             epub_converter=lambda title, markdown, author="": b"epub-bytes",
         )
 
-    def test_deliver_url_sends_html_and_persists_snippet(self):
+    def test_deliver_url_sends_html(self):
         result = self.service.deliver_url_to_kindle(
             "https://example.com/article",
             include_images=False,
@@ -103,10 +97,25 @@ class KindleDeliveryTests(unittest.TestCase):
             b'<meta name="author" content="Example Author">', self.smtp.sent[0][1]
         )
         self.assertEqual(("text", "html"), self.smtp.sent[0][2])
-        self.assertEqual(
-            {"Example Article": "Hello world"},
-            JsonDictStore().load_json_dict(Path(self.tmpdir.name) / "snippets.json"),
-        )
+
+    def test_successful_url_delivery_creates_no_local_state(self):
+        with tempfile.TemporaryDirectory() as home:
+            with patch.dict(os.environ, {"HOME": home}):
+                service = KindleDeliveryService(
+                    extractor=self.extractor,
+                    smtp_sender=self.smtp,
+                    epub_converter=lambda title, markdown, author="": b"epub-bytes",
+                )
+                for url in (
+                    "https://example.com/article",
+                    "https://x.com/example/status/1",
+                ):
+                    with self.subTest(url=url):
+                        result = service.deliver_url_to_kindle(url)
+                        self.assertIsInstance(result, KindleSentDelivery)
+                        self.assertEqual([], list(Path.cwd().iterdir()))
+                        self.assertEqual([], list(Path(home).iterdir()))
+        self.assertEqual(2, len(self.smtp.sent))
 
     def test_x_url_uses_defuddle_path(self):
         result = self.service.deliver_url_to_kindle(
@@ -131,7 +140,6 @@ class KindleDeliveryTests(unittest.TestCase):
         self.assertTrue(result.preview_path.name.endswith("Preview.html"))
         self.assertTrue(result.preview_path.exists())
         self.assertEqual([], self.smtp.sent)
-        self.assertFalse((Path(self.tmpdir.name) / "snippets.json").exists())
 
     def test_deliver_file_sends_exact_bytes_and_preserves_filename(self):
         file_path = Path(self.tmpdir.name) / "Kindle Draft.pdf"
@@ -215,7 +223,6 @@ class KindleDeliveryTests(unittest.TestCase):
         self.assertEqual("file", result.preview_format)
         self.assertEqual(file_path.resolve(), result.preview_path)
         self.assertEqual([], self.smtp.sent)
-        self.assertFalse((Path(self.tmpdir.name) / "snippets.json").exists())
 
     def test_rendering_apis_have_kindle_specific_keyword_arguments(self):
         content_html = render_markdown_for_kindle(markdown_text="# Heading")

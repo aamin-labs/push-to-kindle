@@ -34,4 +34,4 @@ The root test suite runs with `python3 -m unittest discover -v` after dependenci
 
 The current [CI workflow](../.github/workflows/ci.yml) only compiles `send_to_kindle.py`. It does not run the unit suite.
 
-After removal of the unused integrations on 2026-10-17, the remaining unit tests passed. A local HTML dry-run also produced a preview through the real CLI. Live checks require the relevant service, device, or macOS app. A successful command or SMTP send does not prove that Amazon delivered the document to the Kindle.
+After removal of the unused integrations on 2026-10-17, all 31 remaining unit tests passed. A local HTML dry-run also produced a preview through the real CLI. Live checks require the relevant service, device, or macOS app. A successful command or SMTP send does not prove that Amazon delivered the document to the Kindle.
