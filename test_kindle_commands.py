@@ -8,7 +8,6 @@ from unittest.mock import Mock, patch
 import poll_gmail_to_kindle
 import send_file_to_kindle
 import send_to_kindle
-import sync_highlights
 from kindle_cli_environment import load_kindle_command_environment
 
 
@@ -72,18 +71,18 @@ class KindleCommandFailureTests(unittest.TestCase):
             message, "Gmail to Kindle polling command failed: login rejected\n"
         )
 
-    def test_highlight_command_has_searchable_failure_prefix(self):
+    @patch("send_to_kindle.load_kindle_delivery_service")
+    def test_article_command_rejects_retired_bear_flag_before_delivery(
+        self, load_service
+    ):
         status, message = self.run_failing_command(
-            sync_highlights.main,
-            ["sync_highlights.py", "--clippings", "/missing/clippings.txt"],
+            send_to_kindle.main,
+            ["send_to_kindle.py", "https://example.com/article", "--save-to-bear"],
         )
 
-        self.assertEqual(status, 1)
-        self.assertEqual(
-            message,
-            "Kindle highlight sync command failed: Clippings file not found: "
-            "/missing/clippings.txt\n",
-        )
+        self.assertEqual(status, 2)
+        self.assertIn("unrecognized arguments: --save-to-bear", message)
+        load_service.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ tags: [kindle-delivery, discriminated-union, dry-run, python-dataclass]
 
 ## Context
 
-Kindle delivery previously returned one result with a format string plus nullable output and Bear fields. Callers had to compare `delivered_format == "dry-run"` before they could safely use `output_path`.
+Kindle delivery previously returned one result with a format string plus nullable output fields. Callers had to compare `delivered_format == "dry-run"` before they could safely use `output_path`.
 
 ## Cause
 
@@ -16,7 +16,7 @@ One dataclass represented two incompatible states: a completed send and a dry-ru
 
 ## Resolution
 
-`kindle_delivery.py` defines separate `KindleSentDelivery` and `KindlePreviewDelivery` dataclasses under the `KindleDeliveryOutcome` union. Every preview requires a `preview_path` and `preview_format`; completed sends instead carry their `kindle_format` and optional send side effects.
+`kindle_delivery.py` defines separate `KindleSentDelivery` and `KindlePreviewDelivery` dataclasses under the `KindleDeliveryOutcome` union. Every preview requires a `preview_path` and `preview_format`; completed sends instead carry their `kindle_format` and optional source path.
 
 Callers branch on the state type:
 
@@ -29,7 +29,7 @@ else:
 
 ## Verification
 
-`test_kindle_delivery.py` covers URL, local file, HTML preview, EPUB, metadata, and Bear workflows against the explicit states. `.venv/bin/python -m unittest discover` passes all 33 tests.
+`test_kindle_delivery.py` covers URL, local file, HTML preview, and EPUB workflows against the explicit states. Run `.venv/bin/python -m unittest discover` to check the remaining workflows.
 
 ## Prevention
 

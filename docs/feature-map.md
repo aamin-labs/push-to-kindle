@@ -1,0 +1,37 @@
+# Feature map
+
+Source inventory checked on 2026-10-17. Implemented means present in the current code. It does not establish live Gmail delivery, Kindle receipt, or installed automation.
+
+## Delivery and capture
+
+| Feature | Entry point | Implementation | Existing automated checks |
+| --- | --- | --- | --- |
+| Send a web article as readable HTML, with optional embedded images | `send_to_kindle.py URL`, `--no-images` | [article_extraction.py](../article_extraction.py), [kindle_delivery.py](../kindle_delivery.py), [kindle_html_rendering.py](../kindle_html_rendering.py) | [test_article_extraction.py](../test_article_extraction.py), [test_kindle_delivery.py](../test_kindle_delivery.py) |
+| Route X URLs through defuddle and send EPUB | `send_to_kindle.py URL` with an X or defuddle URL | [article_extraction.py](../article_extraction.py), [kindle_epub_conversion.py](../kindle_epub_conversion.py). Sending requires pandoc. | Routing checks in [test_article_extraction.py](../test_article_extraction.py) and [test_kindle_delivery.py](../test_kindle_delivery.py). No real defuddle or pandoc integration check. |
+| Send a local HTML fragment with an optional title override | `send_to_kindle.py --html-file PATH --title TITLE` | [article_extraction.py](../article_extraction.py), [kindle_delivery.py](../kindle_delivery.py) | Preview path in [test_kindle_delivery.py](../test_kindle_delivery.py) uses a fake extractor. |
+| Send a local file, converting Markdown to HTML and preserving other file bytes and names | `send_file_to_kindle.py PATH` | [kindle_delivery.py](../kindle_delivery.py), [kindle_markdown_rendering.py](../kindle_markdown_rendering.py) | File validation, attachment bytes, filenames, and Markdown checks in [test_kindle_delivery.py](../test_kindle_delivery.py) |
+| Preview without sending | `--dry-run` on article, file, and Gmail commands | [kindle_delivery.py](../kindle_delivery.py), [gmail_to_kindle.py](../gmail_to_kindle.py). HTML articles produce HTML previews. EPUB articles produce Markdown previews. Local files are validated without a separate preview. | [test_kindle_delivery.py](../test_kindle_delivery.py), [test_gmail_to_kindle.py](../test_gmail_to_kindle.py) |
+| Send Gmail messages bearing the Kindle label, then update labels and remember processed messages | `poll_gmail_to_kindle.py`, `--limit`, `--dry-run` | [gmail_to_kindle.py](../gmail_to_kindle.py), [gmail_message_parsing.py](../gmail_message_parsing.py), [gmail_processed_message_store.py](../gmail_processed_message_store.py) | Fake IMAP and SMTP workflows, repeat-send prevention, operation failures, and preview checks in [test_gmail_to_kindle.py](../test_gmail_to_kindle.py) |
+| Deliver attachments by SMTP | Shared by article, file, and Gmail workflows | [kindle_smtp_sender.py](../kindle_smtp_sender.py) | Workflow tests use fake senders. SMTP acceptance and device receipt need live checks. |
+
+## Saved state
+
+Gmail polling remembers processed messages through [gmail_processed_message_store.py](../gmail_processed_message_store.py) and [json_dict_store.py](../json_dict_store.py).
+
+The default state file is `~/logs/kindle-email-processed.json`. [test_json_dict_store.py](../test_json_dict_store.py) and the Gmail tests cover persistence.
+
+## Shortcuts and scheduling
+
+| Feature | Entry point | Current behavior | Existing automated checks |
+| --- | --- | --- | --- |
+| Send from Alfred using a selected file, active Brave URL, or clipboard | [alfred_push_to_kindle.sh](../alfred_push_to_kindle.sh) | Selected files use file delivery. Otherwise, Brave falls back to clipboard. macOS alerts report command outcome. | No wrapper integration tests |
+| Send an iPhone Shortcut URL through SSH to the Mac mini | [iphone_push_to_kindle.sh](../iphone_push_to_kindle.sh) | Accepts the quoted URL argument, sets Homebrew PATH, invokes article delivery, and logs to `~/logs/iphone-push-to-kindle.log`. | No SSH or Shortcut integration tests |
+| Schedule Gmail polling through launchd | Examples in [README](../README.md) | Setup guidance exists. No launchd plist is tracked in this repo. Installation and live jobs are unverified here. | None |
+
+## Verification boundaries
+
+The root test suite runs with `python3 -m unittest discover -v` after dependencies are installed. [test_kindle_commands.py](../test_kindle_commands.py) covers environment loading and command failure messages.
+
+The current [CI workflow](../.github/workflows/ci.yml) only compiles `send_to_kindle.py`. It does not run the unit suite.
+
+After removal of the unused integrations on 2026-10-17, the remaining unit tests passed. A local HTML dry-run also produced a preview through the real CLI. Live checks require the relevant service, device, or macOS app. A successful command or SMTP send does not prove that Amazon delivered the document to the Kindle.

@@ -33,11 +33,6 @@ def main() -> None:
         action="store_true",
         help="Skip downloading and embedding images",
     )
-    parser.add_argument(
-        "--save-to-bear",
-        action="store_true",
-        help="Create a Bear note too (macOS only)",
-    )
     args = parser.parse_args()
 
     if not args.html_file and not args.url:
@@ -50,14 +45,12 @@ def main() -> None:
                 args.html_file,
                 title_override=args.title,
                 dry_run=args.dry_run,
-                save_to_bear=args.save_to_bear,
             )
         else:
             service.deliver_url_to_kindle(
                 args.url,
                 include_images=not args.no_images,
                 dry_run=args.dry_run,
-                save_to_bear=args.save_to_bear,
             )
     except Exception as exc:
         parser.exit(

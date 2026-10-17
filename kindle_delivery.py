@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import datetime
 import mimetypes
 import os
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from article_extraction import KindleExtractedArticle
-from bear_callback_client import BearCallbackClient, BearNoteId
 from kindle_article_metadata import KindleArticleMetadataStore
 from kindle_epub_conversion import convert_markdown_to_kindle_epub
 from kindle_filename import sanitize_kindle_filename
@@ -22,12 +19,11 @@ from kindle_smtp_sender import KindleSmtpSender
 
 @dataclass(frozen=True)
 class KindleSentDelivery:
-    """A completed Kindle send, including its attachment format and optional side effects."""
+    """A completed Kindle send, including its attachment format and source path."""
 
     title: str
     kindle_format: Literal["html", "epub", "file", "email"]
     source_path: Path | None = None
-    bear_note_id: BearNoteId | None = None
 
 
 @dataclass(frozen=True)
@@ -51,23 +47,19 @@ class _KindleFileAttachment:
 
 
 class KindleDeliveryService:
-    """Orchestrate extraction, rendering, metadata, Bear, and Kindle sending."""
+    """Orchestrate extraction, rendering, metadata, and Kindle sending."""
 
     def __init__(
         self,
         extractor,
         smtp_sender: KindleSmtpSender,
         metadata_store: KindleArticleMetadataStore | None = None,
-        bear_client: BearCallbackClient | None = None,
         *,
-        platform: str | None = None,
         epub_converter=convert_markdown_to_kindle_epub,
     ):
         self._extractor = extractor
         self._smtp_sender = smtp_sender
         self._metadata_store = metadata_store or KindleArticleMetadataStore()
-        self._bear_client = bear_client or BearCallbackClient()
-        self._platform = platform or sys.platform
         self._epub_converter = epub_converter
 
     def deliver_url_to_kindle(
@@ -76,7 +68,6 @@ class KindleDeliveryService:
         *,
         include_images: bool = True,
         dry_run: bool = False,
-        save_to_bear: bool = False,
     ) -> KindleDeliveryOutcome:
         """Extract and send a URL to Kindle, or write its dry-run preview."""
         print(f"Fetching: {url}")
@@ -84,7 +75,7 @@ class KindleDeliveryService:
             url, include_images=include_images
         )
         print(f"Extracted: {article.title!r}")
-        return self._deliver(article, dry_run=dry_run, save_to_bear=save_to_bear)
+        return self._deliver(article, dry_run=dry_run)
 
     def deliver_html_file_to_kindle(
         self,
@@ -92,14 +83,13 @@ class KindleDeliveryService:
         *,
         title_override: str | None = None,
         dry_run: bool = False,
-        save_to_bear: bool = False,
     ) -> KindleDeliveryOutcome:
         """Extract and send a local HTML file to Kindle, or write its preview."""
         print(f"Reading: {path}")
         article = self._extractor.prepare_local_html_for_kindle(
             path, title_override=title_override
         )
-        return self._deliver(article, dry_run=dry_run, save_to_bear=save_to_bear)
+        return self._deliver(article, dry_run=dry_run)
 
     def deliver_file_to_kindle(
         self, path: str, *, dry_run: bool = False
@@ -133,7 +123,7 @@ class KindleDeliveryService:
         )
 
     def _deliver(
-        self, article: KindleExtractedArticle, *, dry_run: bool, save_to_bear: bool
+        self, article: KindleExtractedArticle, *, dry_run: bool
     ) -> KindleDeliveryOutcome:
         if article.delivery_format == "epub":
             if dry_run:
@@ -177,47 +167,14 @@ class KindleDeliveryService:
                 extension="html",
             )
 
-        note_id = None
         self._metadata_store.save_kindle_article_snippet(
             title=article.title, markdown=article.markdown_content
         )
-        if save_to_bear and article.source_url and self._platform == "darwin":
-            note_id = self._sync_bear_note(
-                title=article.title,
-                source_url=article.source_url,
-                markdown=article.markdown_content,
-            )
         print(f"Sent to Kindle: {article.title}")
         return KindleSentDelivery(
             title=article.title,
             kindle_format=article.delivery_format,
-            bear_note_id=note_id,
         )
-
-    def _sync_bear_note(
-        self, *, title: str, source_url: str, markdown: str
-    ) -> BearNoteId | None:
-        today = datetime.date.today().isoformat()
-        body_parts = [today, "", source_url]
-        if markdown:
-            body_parts += ["", "---", "", markdown]
-        note_body = "\n".join(body_parts)
-        try:
-            result = self._bear_client.create_bear_note(
-                title=title, text=note_body, tags="0a/reading"
-            )
-            raw_note_id = result.get("identifier") if result else None
-            if raw_note_id:
-                note_id = BearNoteId(raw_note_id)
-                self._metadata_store.save_bear_note_id_for_kindle_title(
-                    title=title, note_id=note_id
-                )
-                return note_id
-            print("Warning: Bear note not created", file=sys.stderr)
-            return None
-        except Exception as exc:
-            print(f"Warning: Bear note creation failed: {exc}", file=sys.stderr)
-            return None
 
     @staticmethod
     def _write_preview(title: str, content: str, extension: str) -> Path:

@@ -109,7 +109,7 @@ class ExtractionRepairTests(unittest.TestCase):
             "<p>This distinction matters because these two types of skills may need testing for different reasons:</p>"
             f"<p>{filler}</p>"
             "<p>Capability uplift and encoded preference skills both matter for article extraction, but this version lost the list entirely and flattened everything into plain paragraphs.</p>"
-            "<p>The result looks readable at a glance, but it silently drops structure that should survive in both Kindle HTML and Bear markdown output.</p>"
+            "<p>The result looks readable at a glance, but it silently drops structure that should survive in both Kindle HTML and Markdown output.</p>"
             "<p>Either way, testing turns a skill that seems to work into one you know works.</p>"
         )
         raw_html = (
@@ -118,7 +118,7 @@ class ExtractionRepairTests(unittest.TestCase):
             "<p>Capability uplift and encoded preference skills both matter for article extraction, but this version preserved the original structure and supporting media.</p>"
             "<ul><li>Capability uplift skills may become less necessary as models improve.</li></ul>"
             '<figure><img src="https://example.com/image.png" alt=""/></figure>'
-            "<p>The result keeps structure that should survive in both Kindle HTML and Bear markdown output.</p>"
+            "<p>The result keeps structure that should survive in both Kindle HTML and Markdown output.</p>"
             "<p>Either way, testing turns a skill that seems to work into one you know works.</p>"
         )
 

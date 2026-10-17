@@ -63,15 +63,6 @@ class FakeSmtpSender:
         self.sent.append((title, attachment_bytes, mime_type, extension, filename))
 
 
-class FakeBearClient:
-    def __init__(self):
-        self.created = []
-
-    def create_bear_note(self, *, title: str, text: str, tags: str):
-        self.created.append((title, text, tags))
-        return {"identifier": "note-123"}
-
-
 class KindleDeliveryTests(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -82,32 +73,26 @@ class KindleDeliveryTests(unittest.TestCase):
 
         self.extractor = FakeExtractor()
         self.smtp = FakeSmtpSender()
-        self.bear = FakeBearClient()
         self.metadata_store = KindleArticleMetadataStore(
             json_store=JsonDictStore(),
             snippets_path=Path(self.tmpdir.name) / "snippets.json",
-            bear_map_path=Path(self.tmpdir.name) / "bear-map.json",
         )
         self.service = KindleDeliveryService(
             extractor=self.extractor,
             smtp_sender=self.smtp,
             metadata_store=self.metadata_store,
-            bear_client=self.bear,
-            platform="darwin",
             epub_converter=lambda title, markdown, author="": b"epub-bytes",
         )
 
-    def test_deliver_url_updates_metadata_and_bear_note_when_opted_in(self):
+    def test_deliver_url_sends_html_and_persists_snippet(self):
         result = self.service.deliver_url_to_kindle(
             "https://example.com/article",
             include_images=False,
             dry_run=False,
-            save_to_bear=True,
         )
 
         self.assertIsInstance(result, KindleSentDelivery)
         self.assertEqual("html", result.kindle_format)
-        self.assertEqual("note-123", result.bear_note_id)
         self.assertEqual(
             [("prepare_url_for_kindle", "https://example.com/article", False)],
             self.extractor.calls,
@@ -118,25 +103,10 @@ class KindleDeliveryTests(unittest.TestCase):
             b'<meta name="author" content="Example Author">', self.smtp.sent[0][1]
         )
         self.assertEqual(("text", "html"), self.smtp.sent[0][2])
-        self.assertEqual(1, len(self.bear.created))
         self.assertEqual(
             {"Example Article": "Hello world"},
             JsonDictStore().load_json_dict(Path(self.tmpdir.name) / "snippets.json"),
         )
-        self.assertEqual(
-            {"Example Article": "note-123"},
-            JsonDictStore().load_json_dict(Path(self.tmpdir.name) / "bear-map.json"),
-        )
-
-    def test_deliver_url_skips_bear_note_by_default(self):
-        result = self.service.deliver_url_to_kindle(
-            "https://example.com/article", dry_run=False
-        )
-
-        self.assertIsInstance(result, KindleSentDelivery)
-        self.assertEqual("html", result.kindle_format)
-        self.assertIsNone(result.bear_note_id)
-        self.assertEqual([], self.bear.created)
 
     def test_x_url_uses_defuddle_path(self):
         result = self.service.deliver_url_to_kindle(
@@ -161,7 +131,7 @@ class KindleDeliveryTests(unittest.TestCase):
         self.assertTrue(result.preview_path.name.endswith("Preview.html"))
         self.assertTrue(result.preview_path.exists())
         self.assertEqual([], self.smtp.sent)
-        self.assertEqual([], self.bear.created)
+        self.assertFalse((Path(self.tmpdir.name) / "snippets.json").exists())
 
     def test_deliver_file_sends_exact_bytes_and_preserves_filename(self):
         file_path = Path(self.tmpdir.name) / "Kindle Draft.pdf"
@@ -174,7 +144,6 @@ class KindleDeliveryTests(unittest.TestCase):
         self.assertEqual("Kindle Draft", result.title)
         self.assertEqual(file_path.resolve(), result.source_path)
         self.assertEqual([], self.extractor.calls)
-        self.assertEqual([], self.bear.created)
         self.assertEqual(1, len(self.smtp.sent))
         self.assertEqual(
             (
@@ -246,7 +215,7 @@ class KindleDeliveryTests(unittest.TestCase):
         self.assertEqual("file", result.preview_format)
         self.assertEqual(file_path.resolve(), result.preview_path)
         self.assertEqual([], self.smtp.sent)
-        self.assertEqual([], self.bear.created)
+        self.assertFalse((Path(self.tmpdir.name) / "snippets.json").exists())
 
     def test_rendering_apis_have_kindle_specific_keyword_arguments(self):
         content_html = render_markdown_for_kindle(markdown_text="# Heading")
