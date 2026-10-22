@@ -1,33 +1,9 @@
-import os
-import sys
 import unittest
 from unittest import mock
 
-os.environ.setdefault("KINDLE_EMAIL", "test@kindle.com")
-
-for module_name in (
-    "article_extraction",
-    "lxml",
-    "lxml.etree",
-    "lxml.html",
-    "trafilatura",
-    "requests",
-    "dotenv",
-):
-    sys.modules.pop(module_name, None)
-
-try:
-    import article_extraction
-except ModuleNotFoundError:
-    article_extraction = None
-
-try:
-    from lxml import html as _lxml_html  # noqa: F401
-except ModuleNotFoundError:
-    _lxml_html = None
+import article_extraction
 
 
-@unittest.skipIf(article_extraction is None, "runtime deps not installed")
 class ExtractionRepairTests(unittest.TestCase):
     def test_fetch_raw_html_falls_back_after_trafilatura_403(self):
         trafilatura_error = RuntimeError(
@@ -57,7 +33,6 @@ class ExtractionRepairTests(unittest.TestCase):
             headers=article_extraction._BROWSER_HEADERS,
         )
 
-    @unittest.skipIf(_lxml_html is None, "lxml not installed")
     def test_raw_preserved_content_keeps_lists_and_images(self):
         filler = (
             "This article section contains enough supporting detail to look like a real blog post body, "
@@ -191,61 +166,35 @@ class ExtractionRepairTests(unittest.TestCase):
         self.assertIn('src="data:image/png;base64,', article.html_content)
         self.assertNotIn('src="https://example.com/image.png"', article.html_content)
 
-    def test_url_extraction_uses_metadata_author(self):
-        fake_trafilatura = mock.Mock()
-        fake_trafilatura.bare_extraction.return_value = mock.Mock(
-            title="Article", author="Jane Writer"
-        )
-        fake_trafilatura.extract.return_value = "Body text"
-
-        with (
-            mock.patch.object(
-                article_extraction, "_fetch_raw_html", return_value="<html></html>"
-            ),
-            mock.patch.object(
-                article_extraction, "_trafilatura_module", return_value=fake_trafilatura
-            ),
-            mock.patch.object(
-                article_extraction,
-                "extract_preserved_article_content",
-                return_value=("", ""),
-            ),
-        ):
-            article = (
-                article_extraction.KindleArticleExtractor().prepare_url_for_kindle(
-                    "https://example.com/article", include_images=False
+    def test_url_extraction_uses_metadata_author_or_source_domain(self):
+        for author, expected in (("Jane Writer", "Jane Writer"), ("", "example.com")):
+            with self.subTest(author=author):
+                fake_trafilatura = mock.Mock()
+                fake_trafilatura.bare_extraction.return_value = mock.Mock(
+                    title="Article", author=author
                 )
-            )
-
-        self.assertEqual("Jane Writer", article.author)
-
-    def test_url_extraction_falls_back_to_source_domain_author(self):
-        fake_trafilatura = mock.Mock()
-        fake_trafilatura.bare_extraction.return_value = mock.Mock(
-            title="Article", author=""
-        )
-        fake_trafilatura.extract.return_value = "Body text"
-
-        with (
-            mock.patch.object(
-                article_extraction, "_fetch_raw_html", return_value="<html></html>"
-            ),
-            mock.patch.object(
-                article_extraction, "_trafilatura_module", return_value=fake_trafilatura
-            ),
-            mock.patch.object(
-                article_extraction,
-                "extract_preserved_article_content",
-                return_value=("", ""),
-            ),
-        ):
-            article = (
-                article_extraction.KindleArticleExtractor().prepare_url_for_kindle(
-                    "https://www.example.com/article", include_images=False
-                )
-            )
-
-        self.assertEqual("example.com", article.author)
+                fake_trafilatura.extract.return_value = "Body text"
+                with (
+                    mock.patch.object(
+                        article_extraction,
+                        "_fetch_raw_html",
+                        return_value="<html></html>",
+                    ),
+                    mock.patch.object(
+                        article_extraction,
+                        "_trafilatura_module",
+                        return_value=fake_trafilatura,
+                    ),
+                    mock.patch.object(
+                        article_extraction,
+                        "extract_preserved_article_content",
+                        return_value=("", ""),
+                    ),
+                ):
+                    article = article_extraction.KindleArticleExtractor().prepare_url_for_kindle(
+                        "https://www.example.com/article", include_images=False
+                    )
+                self.assertEqual(expected, article.author)
 
     def test_prepare_for_kindle_routes_x_urls_through_defuddle(self):
         extractor = article_extraction.KindleArticleExtractor()

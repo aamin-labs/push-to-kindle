@@ -74,11 +74,10 @@ class KindleCommandPreviewTests(unittest.TestCase):
 
 
 class KindleCommandFailureTests(unittest.TestCase):
-    @staticmethod
-    def run_failing_command(main, argv):
+    def run_failing_command(self, main, argv):
         stderr = io.StringIO()
         with patch.object(sys, "argv", argv), contextlib.redirect_stderr(stderr):
-            with unittest.TestCase().assertRaises(SystemExit) as raised:
+            with self.assertRaises(SystemExit) as raised:
                 main()
         return raised.exception.code, stderr.getvalue()
 

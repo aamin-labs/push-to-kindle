@@ -118,7 +118,7 @@ class KindleDeliveryTests(unittest.TestCase):
                         self.assertEqual([], list(Path(home).iterdir()))
         self.assertEqual(2, len(self.smtp.sent))
 
-    def test_x_url_uses_defuddle_path(self):
+    def test_deliver_url_sends_extracted_epub(self):
         result = self.service.deliver_url_to_kindle(
             "https://x.com/example/status/1", dry_run=False
         )
@@ -146,7 +146,7 @@ class KindleDeliveryTests(unittest.TestCase):
         )
         self.assertNotEqual(result.preview_path, again.preview_path)
         self.assertEqual(Path.cwd(), result.preview_path.parent.parent)
-        self.assertTrue(result.preview_path.exists())
+        self.assertIn("<p>Local</p>", result.preview_path.read_text(encoding="utf-8"))
 
     def test_concurrent_previews_preserve_existing_files_and_each_other(self):
         output_directory = Path(self.tmpdir.name) / "previews"

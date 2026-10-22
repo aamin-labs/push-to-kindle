@@ -1,7 +1,10 @@
+import os
+import shutil
 import tempfile
 import unittest
 from email.message import EmailMessage
 from pathlib import Path
+from unittest.mock import patch
 
 from gmail_message_parsing import (
     GmailEmailMessageId,
@@ -64,6 +67,8 @@ class FakeImap:
             uid = args[0]
             return "OK", [(b"1 (RFC822 {1}", self.messages[uid]), b")"]
         if command == "STORE":
+            if self.failing_operation == "store":
+                return "NO", [b"store error"]
             return "OK", []
         raise AssertionError(f"unexpected uid command: {command}")
 
@@ -144,9 +149,64 @@ class GmailToKindleTests(unittest.TestCase):
             )
 
             # Local state is the duplicate guard if Gmail label mutation is flaky.
+            poller = GmailToKindlePoller(
+                imap_server="imap.gmail.com",
+                imap_user="me@gmail.com",
+                imap_password="secret",
+                smtp_sender=smtp,
+                processed_message_store=GmailProcessedMessageStore(
+                    state_path=Path(tmp) / "processed.json"
+                ),
+                imap_factory=lambda server: fake_imap,
+            )
             again = poller.poll_gmail_label_for_kindle()
             self.assertEqual([], again)
             self.assertEqual(1, len(smtp.sent))
+
+    def test_smtp_failure_preserves_labels_and_processed_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "processed.json"
+            state.write_text('{"existing": "keep"}', encoding="utf-8")
+            before = state.read_bytes()
+            imap = FakeImap({"101": _raw_email()})
+            smtp = FakeSmtpSender()
+            poller = GmailToKindlePoller(
+                imap_server="imap.gmail.com",
+                imap_user="me@gmail.com",
+                imap_password="secret",
+                smtp_sender=smtp,
+                processed_message_store=GmailProcessedMessageStore(state_path=state),
+                imap_factory=lambda server: imap,
+            )
+            with patch.object(
+                smtp, "send_kindle_attachment", side_effect=RuntimeError("SMTP failed")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "SMTP failed"):
+                    poller.poll_gmail_label_for_kindle()
+            self.assertEqual(before, state.read_bytes())
+            self.assertFalse(any(call[:2] == ("uid", "STORE") for call in imap.calls))
+            self.assertIn(("logout",), imap.calls)
+
+    def test_failed_label_updates_still_persist_duplicate_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "processed.json"
+            imap = FakeImap({"101": _raw_email()}, failing_operation="store")
+            smtp = FakeSmtpSender()
+            for _ in range(2):
+                poller = GmailToKindlePoller(
+                    imap_server="imap.gmail.com",
+                    imap_user="me@gmail.com",
+                    imap_password="secret",
+                    smtp_sender=smtp,
+                    processed_message_store=GmailProcessedMessageStore(
+                        state_path=state
+                    ),
+                    imap_factory=lambda server: imap,
+                )
+                with patch("gmail_to_kindle.sys.stderr"):
+                    poller.poll_gmail_label_for_kindle()
+            self.assertEqual(1, len(smtp.sent))
+            self.assertTrue(any(call[:2] == ("uid", "STORE") for call in imap.calls))
 
     def test_processed_tracking_falls_back_to_typed_imap_uid(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -244,13 +304,13 @@ class GmailToKindleTests(unittest.TestCase):
             )
             cwd = Path.cwd()
             try:
-                import os
-
+                # contextlib.chdir requires Python 3.11; this suite supports 3.10.
                 os.chdir(tmp)
                 results = poller.poll_gmail_label_for_kindle(dry_run=True)
             finally:
                 os.chdir(cwd)
 
+            self.addCleanup(shutil.rmtree, results[0].preview_path.parent)
             self.assertIsInstance(results[0], KindlePreviewDelivery)
             self.assertEqual("html", results[0].preview_format)
             self.assertTrue(results[0].preview_path.exists())

@@ -20,8 +20,10 @@ Both identifiers arrive as strings, but they have different scope and stability.
 
 ## Verification
 
-`test_gmail_to_kindle.py` verifies both typed identifiers after parsing and confirms a delivered message is skipped on the next poll. `.venv/bin/python -m unittest discover` passes all 35 tests.
+`test_gmail_to_kindle.py` verifies both typed identifiers after parsing and confirms a delivered message is skipped after reconstructing the poller and processed-message store from disk. It also simulates rejected Gmail label updates: local state still prevents a second send. SMTP failure leaves existing state bytes and labels unchanged.
+
+`.venv/bin/python3 -m unittest discover -q` passes all 40 tests.
 
 ## Prevention
 
-Brand identifiers that share a primitive representation but differ in scope, and choose any fallback between them once inside the domain-specific persistence adapter.
+Brand identifiers that share a primitive representation but differ in scope, and choose any fallback between them once inside the domain-specific persistence adapter. Test persistence across reconstructed store instances, not just repeated calls on one instance; otherwise an in-memory cache could falsely satisfy the duplicate-delivery check.
