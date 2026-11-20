@@ -552,26 +552,11 @@ def _clean_author(value) -> str:
 
 
 def _fetch_raw_html(url: str) -> str:
-    trafilatura = _trafilatura_module()
+    # Use one HTTP client: Trafilatura's downloader can misdecode zstd as HTML.
     requests = _requests_module()
-
-    fetch_error: Exception | None = None
-
-    try:
-        raw_html = trafilatura.fetch_url(url)
-        if raw_html:
-            return raw_html
-    except Exception as exc:
-        fetch_error = exc
-
-    try:
-        response = requests.get(url, timeout=15, headers=_BROWSER_HEADERS)
-        response.raise_for_status()
-        return response.text
-    except Exception:
-        if fetch_error is not None:
-            raise fetch_error
-        raise
+    response = requests.get(url, timeout=15, headers=_BROWSER_HEADERS)
+    response.raise_for_status()
+    return response.text
 
 
 class KindleArticleExtractor:

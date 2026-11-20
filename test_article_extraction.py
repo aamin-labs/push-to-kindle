@@ -5,10 +5,8 @@ import article_extraction
 
 
 class ExtractionRepairTests(unittest.TestCase):
-    def test_fetch_raw_html_falls_back_after_trafilatura_403(self):
-        trafilatura_error = RuntimeError(
-            "403 Client Error: Forbidden for url: https://example.com/article"
-        )
+    def test_fetch_raw_html_uses_requests_instead_of_trafilatura_downloader(self):
+        # Trafilatura can return undecoded zstd bytes as text for a successful fetch.
         fake_response = mock.Mock()
         fake_response.raise_for_status.return_value = None
         fake_response.text = "<html><body>ok</body></html>"
@@ -21,11 +19,15 @@ class ExtractionRepairTests(unittest.TestCase):
                 article_extraction, "_requests_module"
             ) as requests_module,
         ):
-            trafilatura_module.return_value.fetch_url.side_effect = trafilatura_error
+            trafilatura_module.return_value.fetch_url.return_value = (
+                "(\ufffd/\ufffd compressed data"
+            )
             requests_module.return_value.get.return_value = fake_response
 
             html = article_extraction._fetch_raw_html("https://example.com/article")
 
+        trafilatura_module.return_value.fetch_url.assert_not_called()
+        fake_response.raise_for_status.assert_called_once_with()
         self.assertEqual("<html><body>ok</body></html>", html)
         requests_module.return_value.get.assert_called_once_with(
             "https://example.com/article",
