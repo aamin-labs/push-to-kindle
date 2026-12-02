@@ -24,7 +24,7 @@ The default state file is `~/logs/kindle-email-processed.json`. [test_json_dict_
 
 | Feature | Entry point | Current behavior | Existing automated checks |
 | --- | --- | --- | --- |
-| Send from Alfred using a selected file, active Brave URL, or clipboard | [alfred_push_to_kindle.sh](../alfred_push_to_kindle.sh) | Selected files use file delivery. Otherwise, Brave falls back to clipboard. macOS alerts report command outcome. Retired Bear arguments fail before sending. | [test_alfred_push_to_kindle.py](../test_alfred_push_to_kindle.py) checks retired arguments with mocked macOS commands and sender. |
+| Send from Alfred using a selected file, frontmost Ardia or Brave URL, or clipboard | [alfred_push_to_kindle.sh](../alfred_push_to_kindle.sh), [active_browser_url.py](../active_browser_url.py) | Selected files use file delivery. Otherwise the frontmost browser's active tab is used; any other frontmost app falls back to clipboard. macOS alerts report command outcome. Retired Bear arguments fail before sending. | [test_alfred_push_to_kindle.py](../test_alfred_push_to_kindle.py) checks retired arguments with mocked macOS commands and sender. [test_active_browser_url.py](../test_active_browser_url.py) checks browser selection with a fake command runner. |
 | Send an iPhone Shortcut URL through SSH to the Mac mini | [iphone_push_to_kindle.sh](../iphone_push_to_kindle.sh) | Accepts the quoted URL argument, sets Homebrew PATH, invokes article delivery, and logs to `~/logs/iphone-push-to-kindle.log`. | No SSH or Shortcut integration tests |
 | Schedule Gmail polling through launchd | Examples in [README](../README.md) | Setup guidance exists. No launchd plist is tracked in this repo. Installation and live jobs are unverified here. | None |
 

@@ -40,9 +40,8 @@ if [ -n "$1" ] && [ -f "$1" ]; then
     exit $?
 fi
 
-as_cmd='tell application "Brave Browser" to get URL of active tab of front window'
-url=$(osascript -e "$as_cmd" 2>/dev/null)
-if [[ -z "$url" || "$url" == "missing value" ]]; then
+url=$("$PYTHON" "$PROJECT_DIR/active_browser_url.py" 2>/dev/null)
+if [[ -z "$url" ]]; then
     url=$(pbpaste)
 fi
 
