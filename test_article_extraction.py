@@ -182,6 +182,39 @@ class ArticleExtractionTests(unittest.TestCase):
                     article,
                 )
 
+    def test_defuddle_failures_are_reported_with_their_cause(self):
+        for body, content_type, status, expected in (
+            (
+                b'{"error": "Tweet deleted"}',
+                "application/json",
+                404,
+                "defuddle.md error: Tweet deleted",
+            ),
+            (
+                b'{"error": "Rate limited"}',
+                "application/json",
+                200,
+                "defuddle.md error: Rate limited",
+            ),
+            (b"oops", "text/markdown", 500, "defuddle.md returned HTTP 500"),
+            (
+                b"<html></html>",
+                "text/html",
+                200,
+                "defuddle.md returned unexpected content-type: text/html",
+            ),
+        ):
+            response = _response(body, content_type, status)
+            with (
+                self.subTest(expected),
+                mock.patch.object(requests, "get", return_value=response),
+                self.assertRaises(ValueError) as raised,
+            ):
+                KindleArticleExtractor().prepare_url_for_kindle(
+                    "https://x.com/example/status/1"
+                )
+            self.assertEqual(expected, str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

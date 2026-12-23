@@ -426,6 +426,19 @@ def _detect_page_encoding(response) -> str | None:
         return response.apparent_encoding
 
 
+def _describe_defuddle_failure(response) -> str:
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and data.get("error"):
+        return f"defuddle.md error: {data['error']}"
+    if not response.ok:
+        return f"defuddle.md returned HTTP {response.status_code}"
+    content_type = response.headers.get("Content-Type", "")
+    return f"defuddle.md returned unexpected content-type: {content_type}"
+
+
 class KindleArticleExtractor:
     """Prepare web URLs and local HTML as delivery-ready Kindle articles."""
 
@@ -500,15 +513,9 @@ class KindleArticleExtractor:
     def _extract_defuddle(self, url: str) -> KindleEpubArticle:
         requests = _requests_module()
         resp = requests.get(url, timeout=20, headers=_BROWSER_HEADERS)
-        ct = resp.headers.get("Content-Type", "")
-        if not ct.startswith("text/markdown"):
-            try:
-                data = resp.json()
-                raise ValueError(
-                    f"defuddle.md error: {data.get('error', resp.text[:200])}"
-                )
-            except (ValueError, KeyError):
-                raise ValueError(f"defuddle.md returned unexpected content-type: {ct}")
+        content_type = resp.headers.get("Content-Type", "")
+        if not resp.ok or not content_type.startswith("text/markdown"):
+            raise ValueError(_describe_defuddle_failure(resp))
 
         full_markdown = resp.text
         frontmatter = ""
