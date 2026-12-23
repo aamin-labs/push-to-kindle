@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -13,6 +15,7 @@ from kindle_delivery import (
 )
 from kindle_html_rendering import render_kindle_html_document
 from kindle_markdown_rendering import render_markdown_for_kindle
+from sent_link_register import LinkAlreadySentError, SentLinkRegister
 
 
 class FakeExtractor:
@@ -61,6 +64,58 @@ class FakeSmtpSender:
         filename=None,
     ):
         self.sent.append((title, attachment_bytes, mime_type, extension, filename))
+
+
+class SentLinkDeliveryTests(unittest.TestCase):
+    URL = "https://example.com/article"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.path = self.root / "sent-links.json"
+        self.register = SentLinkRegister(self.path)
+        self.extractor = FakeExtractor()
+        self.smtp = FakeSmtpSender()
+        self.service = KindleDeliveryService(
+            self.extractor, self.smtp, sent_link_register=self.register
+        )
+
+    def test_repeat_is_stopped_before_fetching_unless_resent(self):
+        self.service.deliver_url_to_kindle(self.URL)
+        with self.assertRaisesRegex(
+            LinkAlreadySentError, r"^Already sent on \d+ \w+ \d{4}: Example Article$"
+        ):
+            self.service.deliver_url_to_kindle(self.URL + "?utm_source=mail")
+        self.assertEqual(1, len(self.extractor.calls))
+        self.service.deliver_url_to_kindle(self.URL, resend=True)
+        self.assertEqual(2, len(self.smtp.sent))
+
+    def test_failed_send_and_dry_run_are_not_recorded(self):
+        self.service.deliver_url_to_kindle(
+            self.URL, dry_run=True, preview_directory=self.root
+        )
+        with patch.object(
+            self.smtp, "send_kindle_attachment", side_effect=RuntimeError("down")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "down"):
+                self.service.deliver_url_to_kindle(self.URL)
+        self.assertFalse(self.path.exists())
+
+    def test_damaged_register_stops_before_sending(self):
+        self.path.write_text("{broken", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "damaged"):
+            self.service.deliver_url_to_kindle(self.URL)
+        self.assertEqual([], self.smtp.sent)
+
+    def test_recording_failure_does_not_report_a_failed_send(self):
+        with patch.object(
+            self.register, "record_sent_link", side_effect=OSError("disk full")
+        ):
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.service.deliver_url_to_kindle(self.URL)
+        self.assertEqual(1, len(self.smtp.sent))
+        self.assertIn("not recorded: disk full", stderr.getvalue())
 
 
 class KindleDeliveryTests(unittest.TestCase):

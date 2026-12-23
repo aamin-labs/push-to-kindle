@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -14,6 +15,11 @@ from kindle_html_rendering import render_kindle_html_document
 from kindle_markdown_rendering import render_markdown_for_kindle
 from kindle_preview_output import KindlePreviewWriter
 from kindle_smtp_sender import KindleSmtpSender
+from sent_link_register import (
+    LinkAlreadySentError,
+    SentLinkRegister,
+    load_sent_link_register,
+)
 
 
 @dataclass(frozen=True)
@@ -54,10 +60,12 @@ class KindleDeliveryService:
         smtp_sender: KindleSmtpSender,
         *,
         epub_converter=convert_markdown_to_kindle_epub,
+        sent_link_register: SentLinkRegister | None = None,
     ):
         self._extractor = extractor
         self._smtp_sender = smtp_sender
         self._epub_converter = epub_converter
+        self._sent_link_register = sent_link_register
 
     def deliver_url_to_kindle(
         self,
@@ -66,16 +74,37 @@ class KindleDeliveryService:
         include_images: bool = True,
         dry_run: bool = False,
         preview_directory: Path | None = None,
+        resend: bool = False,
     ) -> KindleDeliveryOutcome:
-        """Extract and send a URL to Kindle, or write its dry-run preview."""
+        """Extract and send a URL to Kindle, or write its dry-run preview.
+
+        Raises LinkAlreadySentError before fetching a link that is in the register,
+        unless resend is set. Dry runs neither check nor update the register.
+        """
+        register = None if dry_run else self._sent_link_register
+        if register:
+            sent_link = register.find_sent_link(url)
+            if sent_link and not resend:
+                raise LinkAlreadySentError(sent_link)
+
         print(f"Fetching: {url}")
         article = self._extractor.prepare_url_for_kindle(
             url, include_images=include_images
         )
         print(f"Extracted: {article.title!r}")
-        return self._deliver(
+        outcome = self._deliver(
             article, dry_run=dry_run, preview_directory=preview_directory
         )
+        if register:
+            try:
+                register.record_sent_link(url, article.title)
+            except (OSError, RuntimeError) as exc:
+                # The article is already sent; failing here would invite a repeat send.
+                print(
+                    f"Sent to Kindle, but the link was not recorded: {exc}",
+                    file=sys.stderr,
+                )
+        return outcome
 
     def deliver_html_file_to_kindle(
         self,
@@ -237,4 +266,5 @@ def load_kindle_delivery_service(extractor) -> KindleDeliveryService:
             smtp_user=os.getenv("SMTP_USER"),
             smtp_password=os.getenv("SMTP_PASSWORD"),
         ),
+        sent_link_register=load_sent_link_register(),
     )

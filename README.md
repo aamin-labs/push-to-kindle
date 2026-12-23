@@ -55,6 +55,18 @@ python3 poll_gmail_to_kindle.py --dry-run
 
 The article is extracted, wrapped in a clean HTML document, and delivered to your Kindle. It appears on your device within a minute or two.
 
+## Repeat sends
+
+Links sent from the command line, Alfred, or the iPhone wrapper are kept in a register. Sending one again shows the earlier date and title and asks first:
+
+- **Terminal:** asks `Send again? [y/N]`. Without a terminal, the command prints `Already sent on ...` and exits with status 3.
+- **Alfred:** shows an alert with **Cancel** as the default.
+- **iPhone:** `iphone_push_to_kindle.sh URL` prints `Already sent on ...` and exits 0. The Shortcut can then offer to call `iphone_push_to_kindle.sh URL --resend`.
+
+`send_to_kindle.py --resend URL` skips the question. Links match when they differ only by tracking tags, `#section`, `www.`, `http`/`https`, a trailing slash, or `twitter.com`/`x.com`. Only accepted sends are recorded. Dry runs, local files, and Gmail messages are not.
+
+The register is a JSON file at `iCloud Drive/App Data/push-to-kindle/sent-links.json`, so Macs on one Apple account share it. A repeat sent before iCloud syncs can be missed. Without iCloud Drive it is `~/logs/kindle-sent-links.json`. Set `KINDLE_SENT_LINKS_PATH` to use another path. A damaged or unreadable register stops the send rather than being overwritten.
+
 ## Preview behavior
 
 Article and Gmail commands accept `--output-dir PATH` with `--dry-run`. Each invocation creates a unique `kindle-preview-*` child directory and reports the actual preview paths. Equal email subjects get distinct filenames within a poll. Existing previews are preserved. Without `--output-dir`, articles use the current directory and Gmail uses the system temporary directory as the parent.

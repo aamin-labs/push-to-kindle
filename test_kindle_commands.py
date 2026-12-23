@@ -12,6 +12,7 @@ import poll_gmail_to_kindle
 import send_file_to_kindle
 import send_to_kindle
 from kindle_cli_environment import load_kindle_command_environment
+from sent_link_register import LinkAlreadySentError, SentLink
 
 
 class KindleCommandEnvironmentTests(unittest.TestCase):
@@ -71,6 +72,42 @@ class KindleCommandPreviewTests(unittest.TestCase):
             self.assertEqual(
                 "<p>Offline preview check</p>", source.read_text(encoding="utf-8")
             )
+
+
+class ResendConfirmationTests(unittest.TestCase):
+    def run_duplicate(self, *, terminal, answer=""):
+        date = "2026-12-12T10:00:00+04:00"
+        duplicate = LinkAlreadySentError(SentLink("u", "Title", date, date))
+        stdout = io.StringIO()
+        stdout.isatty = lambda: terminal
+        status = 0
+        with (
+            patch("send_to_kindle.load_kindle_delivery_service") as load,
+            patch("send_to_kindle.load_kindle_command_environment"),
+            patch.object(sys, "argv", ["send_to_kindle.py", "https://example.com/a"]),
+            patch.object(sys, "stdin", Mock(isatty=lambda: terminal)),
+            patch("builtins.input", return_value=answer) as ask,
+            contextlib.redirect_stdout(stdout),
+        ):
+            deliver = load.return_value.deliver_url_to_kindle
+            deliver.side_effect = [duplicate, None]
+            try:
+                send_to_kindle.main()
+            except SystemExit as exc:
+                status = exc.code
+        self.assertIn("Already sent on 12 Dec 2026: Title", stdout.getvalue())
+        return status, [call.kwargs["resend"] for call in deliver.mock_calls], ask
+
+    def test_terminal_asks_and_resends_only_on_yes(self):
+        self.assertEqual(
+            (0, [False, True]), self.run_duplicate(terminal=True, answer="y")[:2]
+        )
+        self.assertEqual((3, [False]), self.run_duplicate(terminal=True, answer="")[:2])
+
+    def test_without_terminal_exits_without_asking(self):
+        status, resends, ask = self.run_duplicate(terminal=False)
+        self.assertEqual((3, [False]), (status, resends))
+        ask.assert_not_called()
 
 
 class KindleCommandFailureTests(unittest.TestCase):

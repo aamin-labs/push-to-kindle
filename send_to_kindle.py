@@ -2,11 +2,27 @@
 """Send a web article to Kindle via Amazon's Personal Documents Service."""
 
 import argparse
+import sys
 from pathlib import Path
 
 from article_extraction import KindleArticleExtractor
 from kindle_cli_environment import load_kindle_command_environment
 from kindle_delivery import load_kindle_delivery_service
+from sent_link_register import LinkAlreadySentError
+
+# The Alfred and iPhone wrappers rely on this status to offer a resend.
+ALREADY_SENT_EXIT_STATUS = 3
+
+
+def _confirm_resend(message: str) -> bool:
+    """Ask at a terminal; anywhere else, decline so the caller can ask instead."""
+    print(message)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    try:
+        return input("Send again? [y/N] ").strip().lower() in {"y", "yes"}
+    except EOFError:
+        return False
 
 
 def main() -> None:
@@ -39,6 +55,11 @@ def main() -> None:
         type=Path,
         help="Parent directory for a unique preview run directory; requires --dry-run",
     )
+    parser.add_argument(
+        "--resend",
+        action="store_true",
+        help="Send a URL even if the register shows it was already sent",
+    )
     args = parser.parse_args()
 
     if args.output_dir is not None and not args.dry_run:
@@ -57,12 +78,17 @@ def main() -> None:
                 preview_directory=args.output_dir,
             )
         else:
-            service.deliver_url_to_kindle(
-                args.url,
-                include_images=not args.no_images,
-                dry_run=args.dry_run,
-                preview_directory=args.output_dir,
-            )
+            options = {
+                "include_images": not args.no_images,
+                "dry_run": args.dry_run,
+                "preview_directory": args.output_dir,
+            }
+            try:
+                service.deliver_url_to_kindle(args.url, resend=args.resend, **options)
+            except LinkAlreadySentError as exc:
+                if not _confirm_resend(str(exc)):
+                    parser.exit(status=ALREADY_SENT_EXIT_STATUS)
+                service.deliver_url_to_kindle(args.url, resend=True, **options)
     except Exception as exc:
         parser.exit(
             status=1, message=f"Kindle article delivery command failed: {exc}\n"
