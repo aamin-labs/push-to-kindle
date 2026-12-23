@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from article_extraction import KindleExtractedArticle
+from article_extraction import KindleEpubArticle, KindleExtractedArticle
 from kindle_epub_conversion import convert_markdown_to_kindle_epub
 from kindle_html_rendering import render_kindle_html_document
 from kindle_markdown_rendering import render_markdown_for_kindle
@@ -27,7 +27,7 @@ class KindleSentDelivery:
     """A completed Kindle send, including its attachment format and source path."""
 
     title: str
-    kindle_format: Literal["html", "epub", "file", "email"]
+    kindle_format: Literal["html", "epub", "file"]
     source_path: Path | None = None
 
 
@@ -154,6 +154,29 @@ class KindleDeliveryService:
             title=title, kindle_format="file", source_path=file_path
         )
 
+    def deliver_html_document_to_kindle(
+        self,
+        title: str,
+        html_document: str,
+        *,
+        preview_writer: KindlePreviewWriter | None = None,
+    ) -> KindleDeliveryOutcome:
+        """Send a complete HTML document, or only preview it when given a writer."""
+        if preview_writer is not None:
+            preview_path = preview_writer.write_kindle_preview(
+                title, html_document, "html"
+            )
+            return KindlePreviewDelivery(
+                title=title, preview_format="html", preview_path=preview_path
+            )
+        self._smtp_sender.send_kindle_attachment(
+            title=title,
+            attachment_bytes=html_document.encode("utf-8"),
+            mime_type=("text", "html"),
+            extension="html",
+        )
+        return KindleSentDelivery(title=title, kindle_format="html")
+
     def _deliver(
         self,
         article: KindleExtractedArticle,
@@ -161,70 +184,56 @@ class KindleDeliveryService:
         dry_run: bool,
         preview_directory: Path | None,
     ) -> KindleDeliveryOutcome:
-        if article.delivery_format == "epub":
-            if dry_run:
-                out_path = self._write_preview(
-                    article.title, article.markdown_content, "md", preview_directory
-                )
-                return KindlePreviewDelivery(
-                    title=article.title,
-                    preview_format="markdown",
-                    preview_path=out_path,
-                )
+        preview_writer = None
+        if dry_run:
+            preview_writer = KindlePreviewWriter(
+                preview_directory if preview_directory is not None else Path.cwd()
+            )
 
-            print("Converting to EPUB...")
-            payload = self._epub_converter(
-                article.title, article.markdown_content, author=article.author
-            )
-            self._smtp_sender.send_kindle_attachment(
-                title=article.title,
-                attachment_bytes=payload,
-                mime_type=("application", "epub+zip"),
-                extension="epub",
-            )
+        if article.delivery_format == "epub":
+            outcome = self._deliver_epub(article, preview_writer)
         else:
             html = render_kindle_html_document(
                 title=article.title,
                 content_html=article.html_content,
                 author=article.author,
             )
-            if dry_run:
-                out_path = self._write_preview(
-                    article.title, html, "html", preview_directory
-                )
-                return KindlePreviewDelivery(
-                    title=article.title,
-                    preview_format="html",
-                    preview_path=out_path,
-                )
-
-            self._smtp_sender.send_kindle_attachment(
-                title=article.title,
-                attachment_bytes=html.encode("utf-8"),
-                mime_type=("text", "html"),
-                extension="html",
+            outcome = self.deliver_html_document_to_kindle(
+                article.title, html, preview_writer=preview_writer
             )
 
-        print(f"Sent to Kindle: {article.title}")
-        return KindleSentDelivery(
-            title=article.title,
-            kindle_format=article.delivery_format,
-        )
-
-    @staticmethod
-    def _write_preview(
-        title: str, content: str, extension: str, preview_directory: Path | None
-    ) -> Path:
-        writer = KindlePreviewWriter(
-            preview_directory if preview_directory is not None else Path.cwd()
-        )
-        out_path = writer.write_kindle_preview(title, content, extension)
-        if extension == "html":
-            print(f"Dry run — saved to: {out_path}")
+        if isinstance(outcome, KindleSentDelivery):
+            print(f"Sent to Kindle: {outcome.title}")
+        elif outcome.preview_format == "html":
+            print(f"Dry run — saved to: {outcome.preview_path}")
             print("Open the file to preview how it will appear on Kindle.")
         else:
-            print(f"Dry run — saved markdown to: {out_path}")
-        return out_path
+            print(f"Dry run — saved markdown to: {outcome.preview_path}")
+        return outcome
+
+    def _deliver_epub(
+        self, article: KindleEpubArticle, preview_writer: KindlePreviewWriter | None
+    ) -> KindleDeliveryOutcome:
+        if preview_writer is not None:
+            preview_path = preview_writer.write_kindle_preview(
+                article.title, article.markdown_content, "md"
+            )
+            return KindlePreviewDelivery(
+                title=article.title,
+                preview_format="markdown",
+                preview_path=preview_path,
+            )
+        print("Converting to EPUB...")
+        payload = self._epub_converter(
+            article.title, article.markdown_content, author=article.author
+        )
+        self._smtp_sender.send_kindle_attachment(
+            title=article.title,
+            attachment_bytes=payload,
+            mime_type=("application", "epub+zip"),
+            extension="epub",
+        )
+        return KindleSentDelivery(title=article.title, kindle_format="epub")
 
 
 def _guess_mime_type(path: Path) -> tuple[str, str]:
@@ -255,8 +264,11 @@ def _prepare_file_attachment(path: Path) -> _KindleFileAttachment:
     )
 
 
-def load_kindle_delivery_service(extractor) -> KindleDeliveryService:
-    """Build the Kindle delivery workflow from SMTP environment variables."""
+def load_kindle_delivery_service(extractor=None) -> KindleDeliveryService:
+    """Build the delivery workflow from SMTP environment variables.
+
+    Only URL and local HTML article delivery need an extractor.
+    """
     return KindleDeliveryService(
         extractor=extractor,
         smtp_sender=KindleSmtpSender(

@@ -11,7 +11,9 @@ from unittest.mock import Mock, patch
 import poll_gmail_to_kindle
 import send_file_to_kindle
 import send_to_kindle
+from gmail_to_kindle import GmailMessageFailure
 from kindle_cli_environment import load_kindle_command_environment
+from kindle_delivery import KindleSentDelivery
 from sent_link_register import LinkAlreadySentError, SentLink
 
 
@@ -177,6 +179,23 @@ class KindleCommandFailureTests(unittest.TestCase):
         self.assertEqual(
             message, "Gmail to Kindle polling command failed: login rejected\n"
         )
+
+    @patch("poll_gmail_to_kindle.load_kindle_command_environment")
+    @patch("poll_gmail_to_kindle.load_gmail_to_kindle_poller")
+    def test_gmail_command_reports_each_failed_message(self, load_poller, _):
+        load_poller.return_value.poll_gmail_label_for_kindle.return_value = [
+            GmailMessageFailure("Bad", RuntimeError("rejected")),
+            KindleSentDelivery(title="Good", kindle_format="html"),
+        ]
+
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            status, message = self.run_failing_command(
+                poll_gmail_to_kindle.main, ["poll_gmail_to_kindle.py"]
+            )
+
+        self.assertEqual(status, 1)
+        self.assertIn("will retry next poll: Bad: rejected", message)
+        self.assertIn("Sent email to Kindle: Good", stdout.getvalue())
 
     @patch("send_to_kindle.load_kindle_delivery_service")
     def test_article_command_rejects_retired_bear_flag_before_delivery(

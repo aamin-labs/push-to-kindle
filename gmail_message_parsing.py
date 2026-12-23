@@ -96,7 +96,11 @@ def _decode_email_header(value: str | None) -> str:
     parts = []
     for chunk, charset in email.header.decode_header(value):
         if isinstance(chunk, bytes):
-            parts.append(chunk.decode(charset or "utf-8", errors="replace"))
+            try:
+                parts.append(chunk.decode(charset or "utf-8", errors="replace"))
+            except LookupError:
+                # Raw non-ASCII headers are reported as charset "unknown-8bit".
+                parts.append(chunk.decode("utf-8", errors="replace"))
         else:
             parts.append(chunk)
     return "".join(parts).strip()

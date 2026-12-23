@@ -27,4 +27,4 @@ The original URL produced an HTML preview successfully, without sending mail:
 .venv/bin/python3 -m unittest discover -v
 ```
 
-All 37 tests passed. The regression in [`test_article_extraction.py`](../../test_article_extraction.py) supplies corrupt text from the mocked Trafilatura downloader and asserts that only requests is used and its HTTP status is checked. It failed before the fix and passed afterward.
+All 37 tests passed at the time of the fix. [`test_article_extraction.py`](../../test_article_extraction.py) now replaces only requests' HTTP call, so its page fixtures fail if extraction downloads through Trafilatura again. It also checks that HTTP errors are reported.

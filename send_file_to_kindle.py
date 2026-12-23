@@ -20,7 +20,7 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        service = load_kindle_delivery_service(extractor=None)
+        service = load_kindle_delivery_service()
         service.deliver_file_to_kindle(args.path, dry_run=args.dry_run)
     except Exception as exc:
         parser.exit(status=1, message=f"Kindle file delivery command failed: {exc}\n")

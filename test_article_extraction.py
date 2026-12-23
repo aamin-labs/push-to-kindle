@@ -1,220 +1,186 @@
+import contextlib
+import io
 import unittest
 from unittest import mock
 
-import article_extraction
+import requests
+import trafilatura
+
+from article_extraction import KindleArticleExtractor, KindleEpubArticle
+
+PAGE_URL = "https://www.example.com/article"
+PROSE = (
+    "This Café article section contains enough supporting detail to look like a real "
+    "blog post, with explanatory context and several complete sentences. "
+) * 4
+IMAGE = '<img src="/photo.png?w=1&amp;h=2" alt="A &quot;fine&quot; diagram">'
+IMAGE_URL = "https://www.example.com/photo.png?w=1&h=2"
+EMBEDDED = 'src="data:image/png;base64,aW1hZ2UtYnl0ZXM="'
 
 
-class ExtractionRepairTests(unittest.TestCase):
-    def test_fetch_raw_html_uses_requests_instead_of_trafilatura_downloader(self):
-        # Trafilatura can return undecoded zstd bytes as text for a successful fetch.
-        fake_response = mock.Mock()
-        fake_response.raise_for_status.return_value = None
-        fake_response.text = "<html><body>ok</body></html>"
+def _page(body, head='<meta charset="utf-8">'):
+    return (
+        f"<html><head>{head}<title>Example</title></head>"
+        f"<body><article>{body}</article></body></html>"
+    )
 
-        with (
-            mock.patch.object(
-                article_extraction, "_trafilatura_module"
-            ) as trafilatura_module,
-            mock.patch.object(
-                article_extraction, "_requests_module"
-            ) as requests_module,
-        ):
-            trafilatura_module.return_value.fetch_url.return_value = (
-                "(\ufffd/\ufffd compressed data"
-            )
-            requests_module.return_value.get.return_value = fake_response
 
-            html = article_extraction._fetch_raw_html("https://example.com/article")
+def _response(content, content_type, status=200):
+    response = requests.Response()
+    response.status_code = status
+    response._content = content
+    response.headers["Content-Type"] = content_type
+    response.encoding = requests.utils.get_encoding_from_headers(response.headers)
+    return response
 
-        trafilatura_module.return_value.fetch_url.assert_not_called()
-        fake_response.raise_for_status.assert_called_once_with()
-        self.assertEqual("<html><body>ok</body></html>", html)
-        requests_module.return_value.get.assert_called_once_with(
-            "https://example.com/article",
-            timeout=15,
-            headers=article_extraction._BROWSER_HEADERS,
-        )
 
-    def test_raw_preserved_content_keeps_lists_and_images(self):
-        filler = (
-            "This article section contains enough supporting detail to look like a real blog post body, "
-            "with multiple clauses, explanatory context, and repeated phrasing that pushes the sample well "
-            "past the minimum size threshold used by the extractor. "
-        ) * 3
-        raw_html = (
-            """
-        <html>
-          <body>
-            <div class="w-richtext">
-              <p>Intro paragraph that is long enough to count as article content.</p>
-              <p>"""
-            + filler
-            + """</p>
-              <p>This distinction matters because these two types of skills may need testing for different reasons:</p>
-              <ul>
-                <li>Capability uplift skills may become less necessary as models improve.</li>
-                <li>Encoded preference skills are more durable.</li>
-              </ul>
-              <figure><div><img src="https://example.com/image.png" alt="Diagram"></div></figure>
-            </div>
-          </body>
-        </html>
-        """
-        )
-        html, markdown = article_extraction.extract_preserved_article_content(
-            raw_html, "https://example.com/article"
-        )
+class ArticleExtractionTests(unittest.TestCase):
+    """Run real extraction over page fixtures, replacing only HTTP."""
 
-        self.assertIn("<ul>", html)
-        self.assertIn(
-            "<li>Capability uplift skills may become less necessary as models improve.</li>",
-            html,
-        )
-        self.assertIn('<img src="https://example.com/image.png" alt="Diagram"/>', html)
-        self.assertIn(
-            "- Capability uplift skills may become less necessary as models improve.",
-            markdown,
-        )
-        self.assertIn("![Diagram](https://example.com/image.png)", markdown)
+    def extract(
+        self,
+        page,
+        *,
+        url=PAGE_URL,
+        content_type="text/html",
+        image_type="image/png",
+        include_images=True,
+    ):
+        content = page if isinstance(page, bytes) else page.encode("utf-8")
+        self.requested = []
 
-    def test_prefers_raw_when_extractor_drops_structure(self):
-        filler = (
-            "Capability uplift and encoded preference skills both matter for article extraction, and the "
-            "test fixture needs enough surrounding prose to resemble a real article rather than a toy fragment. "
-        ) * 4
-        extracted_html = (
-            "<p>This distinction matters because these two types of skills may need testing for different reasons:</p>"
-            f"<p>{filler}</p>"
-            "<p>Capability uplift and encoded preference skills both matter for article extraction, but this version lost the list entirely and flattened everything into plain paragraphs.</p>"
-            "<p>The result looks readable at a glance, but it silently drops structure that should survive in both Kindle HTML and Markdown output.</p>"
-            "<p>Either way, testing turns a skill that seems to work into one you know works.</p>"
-        )
-        raw_html = (
-            "<p>This distinction matters because these two types of skills may need testing for different reasons:</p>"
-            f"<p>{filler}</p>"
-            "<p>Capability uplift and encoded preference skills both matter for article extraction, but this version preserved the original structure and supporting media.</p>"
-            "<ul><li>Capability uplift skills may become less necessary as models improve.</li></ul>"
-            '<figure><img src="https://example.com/image.png" alt=""/></figure>'
-            "<p>The result keeps structure that should survive in both Kindle HTML and Markdown output.</p>"
-            "<p>Either way, testing turns a skill that seems to work into one you know works.</p>"
-        )
-
-        self.assertTrue(
-            article_extraction.should_use_preserved_article_html(
-                extracted_html, raw_html
-            )
-        )
-        self.assertTrue(
-            article_extraction.should_use_preserved_article_markdown(
-                f"This distinction matters.\n\n{filler}\n\nEither way, testing turns a skill that seems to work into one you know works.\n",
-                f"This distinction matters.\n\n{filler}\n\n- Capability uplift skills may become less necessary as models improve.\n\n![Diagram](https://example.com/image.png)\n",
-            )
-        )
-
-    def test_raw_fallback_embeds_images_when_including_images(self):
-        filler = (
-            "Managed agents need durable article extraction behavior, including images that remain available "
-            "after the document is delivered to a Kindle device. "
-        ) * 8
-        extracted_html = f"<p>{filler}</p>"
-        raw_html_content = (
-            f"<p>{filler}</p>"
-            '<figure><img src="https://example.com/image.png" alt="Diagram"/></figure>'
-        )
-
-        fake_trafilatura = mock.Mock()
-        fake_trafilatura.bare_extraction.return_value = mock.Mock(title="Article")
-
-        def extract(*args, **kwargs):
-            output_format = kwargs["output_format"]
-            if output_format == "xml":
-                return ""
-            if output_format == "html":
-                return extracted_html
-            if output_format == "markdown":
-                return filler
-            return ""
-
-        fake_trafilatura.extract.side_effect = extract
-        fake_response = mock.Mock()
-        fake_response.raise_for_status.return_value = None
-        fake_response.headers = {"Content-Type": "image/png"}
-        fake_response.content = b"image-bytes"
+        def get(requested_url, **_):
+            self.requested.append(requested_url)
+            if "photo" in requested_url:
+                return _response(b"image-bytes", image_type)
+            return _response(content, content_type)
 
         with (
-            mock.patch.object(
-                article_extraction, "_fetch_raw_html", return_value="<html></html>"
-            ),
-            mock.patch.object(
-                article_extraction, "_trafilatura_module", return_value=fake_trafilatura
-            ),
-            mock.patch.object(
-                article_extraction,
-                "extract_preserved_article_content",
-                return_value=(raw_html_content, filler),
-            ),
-            mock.patch.object(
-                article_extraction, "_requests_module"
-            ) as requests_module,
+            mock.patch.object(requests, "get", get),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
-            requests_module.return_value.get.return_value = fake_response
-
-            article = (
-                article_extraction.KindleArticleExtractor().prepare_url_for_kindle(
-                    "https://example.com/article", include_images=True
-                )
+            return KindleArticleExtractor().prepare_url_for_kindle(
+                url, include_images=include_images
             )
 
-        self.assertIn('src="data:image/png;base64,', article.html_content)
-        self.assertNotIn('src="https://example.com/image.png"', article.html_content)
+    def test_page_encoding_is_respected(self):
+        body = f"<p>{PROSE}</p><p>{PROSE}</p>"
+        latin_head = (
+            '<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">'
+        )
+        for name, page, content_type in (
+            ("declared in page", _page(body).encode(), "text/html"),
+            ("not declared", _page(body, head="").encode(), "text/html"),
+            ("latin page", _page(body, head=latin_head).encode("latin-1"), "text/html"),
+            (
+                "header wins",
+                _page(body).encode("latin-1"),
+                "text/html; charset=iso-8859-1",
+            ),
+        ):
+            with self.subTest(name):
+                article = self.extract(page, content_type=content_type)
+                self.assertIn("This Café article", article.html_content)
 
-    def test_url_extraction_uses_metadata_author_or_source_domain(self):
-        for author, expected in (("Jane Writer", "Jane Writer"), ("", "example.com")):
-            with self.subTest(author=author):
-                fake_trafilatura = mock.Mock()
-                fake_trafilatura.bare_extraction.return_value = mock.Mock(
-                    title="Article", author=author
+    def test_images_are_embedded_from_their_real_urls(self):
+        article = self.extract(_page(f"<p>{PROSE}</p>{IMAGE}<p>{PROSE}</p>"))
+        self.assertEqual([PAGE_URL, IMAGE_URL], self.requested)
+        self.assertEqual(1, article.html_content.count("<img"))
+        self.assertIn(EMBEDDED, article.html_content)
+
+    def test_preserved_content_keeps_lists_and_embeds_images(self):
+        # Trafilatura is made to lose the structure that the page itself has.
+        page = _page(
+            f"<p>{PROSE}</p><ul><li>First point</li></ul><figure>{IMAGE}</figure>"
+            f"<p>{PROSE}</p>"
+        )
+
+        def extract(*_, output_format, **__):
+            return "" if output_format == "xml" else f"<p>{PROSE}</p>"
+
+        with mock.patch.object(trafilatura, "extract", extract):
+            article = self.extract(page)
+            self.assertEqual([PAGE_URL, IMAGE_URL], self.requested)
+            without_images = self.extract(page, include_images=False)
+
+        self.assertIn("<li>First point</li>", article.html_content)
+        self.assertIn(
+            f'{EMBEDDED} alt="A &quot;fine&quot; diagram"', article.html_content
+        )
+        self.assertIn("<li>First point</li>", without_images.html_content)
+        self.assertNotIn("<img", without_images.html_content)
+        self.assertNotIn("<figure>", without_images.html_content)
+
+    def test_images_are_prepended_when_their_positions_are_unknown(self):
+        # The article is too short for its own markup to be preferred.
+        page = _page(f"<p>Short</p>{IMAGE}{IMAGE}")
+
+        def extract(*_, output_format, **__):
+            return "" if output_format == "xml" else "<p>Short</p>"
+
+        with mock.patch.object(trafilatura, "extract", extract):
+            article = self.extract(page)
+            self.assertEqual([PAGE_URL, IMAGE_URL], self.requested)
+            unusable = self.extract(page, image_type="image/webp")
+
+        self.assertEqual(
+            f'<figure><img {EMBEDDED} alt=""/></figure>\n<p>Short</p>',
+            article.html_content,
+        )
+        self.assertEqual("<p>Short</p>", unusable.html_content)
+
+    def test_images_that_cannot_be_embedded_stay_remote(self):
+        article = self.extract(
+            _page(f"<p>{PROSE}</p>{IMAGE}<p>{PROSE}</p>"), image_type="image/webp"
+        )
+        self.assertIn("photo.png?w=1&amp;h=2", article.html_content)
+
+    def test_no_images_neither_downloads_nor_keeps_images(self):
+        article = self.extract(
+            _page(f"<p>{PROSE}</p>{IMAGE}<p>{PROSE}</p>"), include_images=False
+        )
+        self.assertEqual([PAGE_URL], self.requested)
+        self.assertIn("This Café article", article.html_content)
+        self.assertNotIn("<img", article.html_content)
+
+    def test_failed_page_request_is_reported(self):
+        response = _response(_page(f"<p>{PROSE}</p>").encode(), "text/html", 404)
+        with mock.patch.object(requests, "get", return_value=response):
+            with self.assertRaisesRegex(requests.HTTPError, "404"):
+                KindleArticleExtractor().prepare_url_for_kindle(PAGE_URL)
+
+    def test_title_prefers_article_metadata_over_page_title(self):
+        head = '<meta property="og:title" content="Real title">'
+        article = self.extract(_page(f"<p>{PROSE}</p>", head=head))
+        self.assertEqual("Real title", article.title)
+
+    def test_author_comes_from_metadata_or_source_domain(self):
+        body = f"<p>{PROSE}</p><p>{PROSE}</p>"
+        for head, expected in (
+            ('<meta name="author" content="Jane Writer">', "Jane Writer"),
+            ("", "example.com"),
+        ):
+            with self.subTest(expected):
+                self.assertEqual(expected, self.extract(_page(body, head=head)).author)
+
+    def test_x_links_are_fetched_from_defuddle_as_epub_articles(self):
+        markdown = '---\ntitle: "Thread"\nauthor: "@example"\n---\n# Thread'
+        for host in ("x.com", "twitter.com"):
+            with self.subTest(host):
+                article = self.extract(
+                    markdown,
+                    url=f"https://{host}/example/status/1",
+                    content_type="text/markdown; charset=utf-8",
                 )
-                fake_trafilatura.extract.return_value = "Body text"
-                with (
-                    mock.patch.object(
-                        article_extraction,
-                        "_fetch_raw_html",
-                        return_value="<html></html>",
+                self.assertEqual(
+                    ["https://defuddle.md/x.com/example/status/1"], self.requested
+                )
+                self.assertEqual(
+                    KindleEpubArticle(
+                        title="Thread", author="@example", markdown_content=markdown
                     ),
-                    mock.patch.object(
-                        article_extraction,
-                        "_trafilatura_module",
-                        return_value=fake_trafilatura,
-                    ),
-                    mock.patch.object(
-                        article_extraction,
-                        "extract_preserved_article_content",
-                        return_value=("", ""),
-                    ),
-                ):
-                    article = article_extraction.KindleArticleExtractor().prepare_url_for_kindle(
-                        "https://www.example.com/article", include_images=False
-                    )
-                self.assertEqual(expected, article.author)
-
-    def test_prepare_for_kindle_routes_x_urls_through_defuddle(self):
-        extractor = article_extraction.KindleArticleExtractor()
-        expected = article_extraction.KindleEpubArticle(
-            title="Thread",
-            source_url="https://x.com/example/status/1",
-            markdown_content="# Thread",
-        )
-
-        with mock.patch.object(
-            extractor, "_extract_defuddle", return_value=expected
-        ) as extract_defuddle:
-            article = extractor.prepare_url_for_kindle("https://x.com/example/status/1")
-
-        self.assertEqual(expected, article)
-        extract_defuddle.assert_called_once_with(
-            "https://defuddle.md/x.com/example/status/1"
-        )
+                    article,
+                )
 
 
 if __name__ == "__main__":

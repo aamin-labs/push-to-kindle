@@ -27,16 +27,13 @@ class FakeExtractor:
         if url.startswith("https://x.com/"):
             return KindleEpubArticle(
                 title="Thread",
-                source_url=url,
                 author="x.com",
                 markdown_content="# Thread",
             )
         return KindleHtmlArticle(
             title="Example Article",
-            source_url=url,
             author="Example Author",
             html_content="<p>Hello world</p>",
-            markdown_content="Hello world",
         )
 
     def prepare_local_html_for_kindle(
@@ -45,7 +42,6 @@ class FakeExtractor:
         self.calls.append(("prepare_local_html_for_kindle", path, title_override))
         return KindleHtmlArticle(
             title=title_override or "Local HTML",
-            source_url="",
             html_content="<p>Local</p>",
         )
 

@@ -12,9 +12,13 @@ from gmail_message_parsing import (
     parse_gmail_message_for_kindle,
 )
 from gmail_processed_message_store import GmailProcessedMessageStore
-from gmail_to_kindle import GmailToKindlePoller
+from gmail_to_kindle import GmailMessageFailure, GmailToKindlePoller
 from json_dict_store import JsonDictStore
-from kindle_delivery import KindlePreviewDelivery, KindleSentDelivery
+from kindle_delivery import (
+    KindleDeliveryService,
+    KindlePreviewDelivery,
+    KindleSentDelivery,
+)
 
 
 class FakeSmtpSender:
@@ -120,7 +124,7 @@ class GmailToKindleTests(unittest.TestCase):
                 imap_password="secret",
                 label="Kindle",
                 processed_label="Kindle/Sent",
-                smtp_sender=smtp,
+                delivery_service=KindleDeliveryService(None, smtp),
                 processed_message_store=GmailProcessedMessageStore(
                     state_path=Path(tmp) / "processed.json",
                     json_store=JsonDictStore(),
@@ -132,13 +136,12 @@ class GmailToKindleTests(unittest.TestCase):
 
             self.assertEqual(1, len(results))
             self.assertIsInstance(results[0], KindleSentDelivery)
-            self.assertEqual("email", results[0].kindle_format)
+            self.assertEqual("html", results[0].kindle_format)
             self.assertEqual(1, len(smtp.sent))
-            title, payload, mime_type, extension, filename = smtp.sent[0]
+            title, payload, mime_type, extension, _ = smtp.sent[0]
             self.assertEqual("Long read", title)
             self.assertEqual(("text", "html"), mime_type)
             self.assertEqual("html", extension)
-            self.assertEqual("Long read.html", filename)
             self.assertIn(b"<p>Hello</p>", payload)
             self.assertIn(
                 ("uid", "STORE", "101", "+X-GM-LABELS", '("Kindle/Sent")'),
@@ -153,7 +156,7 @@ class GmailToKindleTests(unittest.TestCase):
                 imap_server="imap.gmail.com",
                 imap_user="me@gmail.com",
                 imap_password="secret",
-                smtp_sender=smtp,
+                delivery_service=KindleDeliveryService(None, smtp),
                 processed_message_store=GmailProcessedMessageStore(
                     state_path=Path(tmp) / "processed.json"
                 ),
@@ -174,18 +177,91 @@ class GmailToKindleTests(unittest.TestCase):
                 imap_server="imap.gmail.com",
                 imap_user="me@gmail.com",
                 imap_password="secret",
-                smtp_sender=smtp,
+                delivery_service=KindleDeliveryService(None, smtp),
                 processed_message_store=GmailProcessedMessageStore(state_path=state),
                 imap_factory=lambda server: imap,
             )
             with patch.object(
                 smtp, "send_kindle_attachment", side_effect=RuntimeError("SMTP failed")
             ):
-                with self.assertRaisesRegex(RuntimeError, "SMTP failed"):
-                    poller.poll_gmail_label_for_kindle()
+                (failure,) = poller.poll_gmail_label_for_kindle()
+            self.assertIsInstance(failure, GmailMessageFailure)
+            self.assertEqual("Long read", failure.description)
+            self.assertEqual("SMTP failed", str(failure.error))
             self.assertEqual(before, state.read_bytes())
             self.assertFalse(any(call[:2] == ("uid", "STORE") for call in imap.calls))
             self.assertIn(("logout",), imap.calls)
+
+    def poll_with_rejections(self, messages, *, rejected=(), limit=10):
+        """Poll with an SMTP server that rejects some subjects."""
+        with tempfile.TemporaryDirectory() as tmp:
+            imap = FakeImap(messages)
+            smtp = FakeSmtpSender()
+            accept = smtp.send_kindle_attachment
+
+            def send(*, title, **attachment):
+                if title in rejected:
+                    raise RuntimeError("rejected")
+                accept(title=title, **attachment)
+
+            smtp.send_kindle_attachment = send
+            poller = GmailToKindlePoller(
+                imap_server="imap.gmail.com",
+                imap_user="me@gmail.com",
+                imap_password="secret",
+                delivery_service=KindleDeliveryService(None, smtp),
+                processed_message_store=GmailProcessedMessageStore(
+                    state_path=Path(tmp) / "processed.json"
+                ),
+                imap_factory=lambda server: imap,
+            )
+            results = poller.poll_gmail_label_for_kindle(limit=limit)
+        relabelled = {call[2] for call in imap.calls if call[:2] == ("uid", "STORE")}
+        return results, [sent[0] for sent in smtp.sent], relabelled
+
+    def test_bad_messages_do_not_stop_later_ones(self):
+        messages = {
+            "101": _raw_email(subject="Unreadable", message_id="<1>"),
+            "102": _raw_email(subject="Rejected", message_id="<2>"),
+            "103": _raw_email(subject="Good", message_id="<3>"),
+        }
+
+        def parse(*, imap_uid, raw_message_bytes):
+            if imap_uid == "101":
+                raise ValueError("bad message")
+            return parse_gmail_message_for_kindle(
+                imap_uid=imap_uid, raw_message_bytes=raw_message_bytes
+            )
+
+        with patch("gmail_to_kindle.parse_gmail_message_for_kindle", parse):
+            results, sent, relabelled = self.poll_with_rejections(
+                messages, rejected={"Rejected"}, limit=2
+            )
+
+        self.assertEqual(
+            ["UID 101", "Rejected"], [failure.description for failure in results[:2]]
+        )
+        self.assertIsInstance(results[2], KindleSentDelivery)
+        self.assertEqual(["Good"], sent)
+        self.assertEqual({"103"}, relabelled)
+
+    def test_failed_deliveries_count_towards_the_limit(self):
+        # Otherwise an SMTP outage would retry every labelled message in one poll.
+        messages = {
+            str(uid): _raw_email(subject="Rejected", message_id=f"<{uid}>")
+            for uid in range(5)
+        }
+        results, _, _ = self.poll_with_rejections(
+            messages, rejected={"Rejected"}, limit=2
+        )
+        self.assertEqual(2, len(results))
+
+    def test_raw_non_ascii_subject_is_readable(self):
+        message = parse_gmail_message_for_kindle(
+            imap_uid=GmailImapUid("101"),
+            raw_message_bytes="Subject: Café news\r\n\r\nHello".encode(),
+        )
+        self.assertEqual("Café news", message.subject)
 
     def test_failed_label_updates_still_persist_duplicate_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -197,7 +273,7 @@ class GmailToKindleTests(unittest.TestCase):
                     imap_server="imap.gmail.com",
                     imap_user="me@gmail.com",
                     imap_password="secret",
-                    smtp_sender=smtp,
+                    delivery_service=KindleDeliveryService(None, smtp),
                     processed_message_store=GmailProcessedMessageStore(
                         state_path=state
                     ),
@@ -235,7 +311,7 @@ class GmailToKindleTests(unittest.TestCase):
                     imap_server="imap.gmail.com",
                     imap_user="me@gmail.com",
                     imap_password="secret",
-                    smtp_sender=FakeSmtpSender(),
+                    delivery_service=KindleDeliveryService(None, FakeSmtpSender()),
                     imap_factory=lambda server: fake_imap,
                 )
 
@@ -261,7 +337,7 @@ class GmailToKindleTests(unittest.TestCase):
                 imap_server="imap.gmail.com",
                 imap_user="me@gmail.com",
                 imap_password="secret",
-                smtp_sender=smtp,
+                delivery_service=KindleDeliveryService(None, smtp),
                 processed_message_store=GmailProcessedMessageStore(state_path=state),
                 imap_factory=lambda server: fake_imap,
             )
@@ -296,7 +372,7 @@ class GmailToKindleTests(unittest.TestCase):
                 imap_server="imap.gmail.com",
                 imap_user="me@gmail.com",
                 imap_password="secret",
-                smtp_sender=smtp,
+                delivery_service=KindleDeliveryService(None, smtp),
                 processed_message_store=GmailProcessedMessageStore(
                     state_path=Path(tmp) / "processed.json"
                 ),

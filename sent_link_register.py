@@ -8,7 +8,8 @@ import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+
+from article_link import resolve_article_address
 
 _TRACKING_PARAMETERS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
 _X_TRACKING_PARAMETERS = {"s", "t"}
@@ -37,27 +38,17 @@ class LinkAlreadySentError(Exception):
 
 def normalize_link(url: str) -> str:
     """Return the key under which equivalent links to one article match."""
-    url = url.strip()
-    parts = urlsplit(url if "://" in url else f"https://{url}")
-    host = parts.netloc.lower().removeprefix("www.")
-    path = parts.path
-    if host == "defuddle.md" and "." in path.lstrip("/").split("/", 1)[0]:
-        host, _, path = path.lstrip("/").partition("/")
-        host = host.lower().removeprefix("www.")
-        path = f"/{path}"
-    if host == "twitter.com":
-        host = "x.com"
-
+    host, path, query = resolve_article_address(url)
     ignored = _TRACKING_PARAMETERS | (
         _X_TRACKING_PARAMETERS if host == "x.com" else set()
     )
     kept = []
-    for parameter in parts.query.split("&"):
+    for parameter in query.split("&"):
         name = parameter.split("=", 1)[0].lower()
         if parameter and name not in ignored and not name.startswith("utm_"):
             kept.append(parameter)
-    query = f"?{'&'.join(kept)}" if kept else ""
-    return f"{host}{path.rstrip('/')}{query}"
+    kept_query = f"?{'&'.join(kept)}" if kept else ""
+    return f"{host}{path.rstrip('/')}{kept_query}"
 
 
 class SentLinkRegister:

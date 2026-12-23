@@ -94,6 +94,8 @@ python3 poll_gmail_to_kindle.py
 
 The script selects the `Kindle` label over IMAP, converts each email body into a clean `.html` attachment, sends it to your Kindle address, adds the processed label `Kindle/Sent`, and removes the original `Kindle` label. A local seen file at `~/logs/kindle-email-processed.json` also prevents duplicate sends.
 
+If one email cannot be read or sent, the script reports it, continues with the rest, and exits with status 1. The email keeps its `Kindle` label, so the next poll tries it again; remove the label to stop that. `--limit` (default 10) counts delivery attempts, including failed ones.
+
 Add these to `.env` if they differ from your SMTP login:
 
 ```env
@@ -147,7 +149,7 @@ The wrapper checks Alfred's argv first. If `$1` is a selected file, it sends tha
 3. Sends other attachments via SMTP using the original filename
 
 **defuddle.md path (hard-to-extract articles, e.g. X/Twitter):**
-1. Script detects `https://defuddle.md/*` URLs automatically, and rewrites direct `https://x.com/*` URLs to `https://defuddle.md/x.com/*`
+1. Script detects `https://defuddle.md/*` URLs automatically, and rewrites `x.com` and `twitter.com` URLs to `https://defuddle.md/x.com/*`
 2. Fetches clean markdown directly from the defuddle.md API (`text/markdown` response with YAML frontmatter)
 3. Converts to EPUB using pandoc — renders better than HTML for markdown content on Kindle
 4. Sends EPUB to Kindle

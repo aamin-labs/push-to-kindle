@@ -6,23 +6,18 @@ import imaplib
 import os
 import ssl
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from gmail_message_parsing import (
-    GmailImapUid,
-    GmailKindleMessage,
-    parse_gmail_message_for_kindle,
-)
+from gmail_message_parsing import GmailImapUid, parse_gmail_message_for_kindle
 from gmail_processed_message_store import GmailProcessedMessageStore
 from kindle_delivery import (
     KindleDeliveryOutcome,
-    KindlePreviewDelivery,
-    KindleSentDelivery,
+    KindleDeliveryService,
+    load_kindle_delivery_service,
 )
-from kindle_filename import sanitize_kindle_filename
 from kindle_preview_output import KindlePreviewWriter
-from kindle_smtp_sender import KindleSmtpSender
 
 
 class GmailImapClient(Protocol):
@@ -37,34 +32,12 @@ class GmailImapClient(Protocol):
     def logout(self): ...
 
 
-def deliver_gmail_message_to_kindle(
-    *,
-    gmail_message: GmailKindleMessage,
-    smtp_sender: KindleSmtpSender,
-    dry_run: bool,
-    preview_writer: KindlePreviewWriter | None = None,
-) -> KindleDeliveryOutcome:
-    """Send one parsed Gmail message to Kindle or write its temporary HTML preview."""
-    if dry_run:
-        writer = preview_writer if preview_writer is not None else KindlePreviewWriter()
-        preview_path = writer.write_kindle_preview(
-            gmail_message.subject, gmail_message.html_body, "html"
-        )
-        return KindlePreviewDelivery(
-            title=gmail_message.subject,
-            preview_format="html",
-            preview_path=preview_path,
-        )
+@dataclass(frozen=True)
+class GmailMessageFailure:
+    """A labelled message that could not be delivered and will be tried again."""
 
-    filename = f"{sanitize_kindle_filename(gmail_message.subject)}.html"
-    smtp_sender.send_kindle_attachment(
-        title=gmail_message.subject,
-        attachment_bytes=gmail_message.html_body.encode("utf-8"),
-        mime_type=("text", "html"),
-        extension="html",
-        filename=filename,
-    )
-    return KindleSentDelivery(title=gmail_message.subject, kindle_format="email")
+    description: str
+    error: Exception
 
 
 class GmailToKindlePoller:
@@ -76,7 +49,7 @@ class GmailToKindlePoller:
         imap_server: str,
         imap_user: str,
         imap_password: str,
-        smtp_sender: KindleSmtpSender,
+        delivery_service: KindleDeliveryService,
         label: str = "Kindle",
         processed_label: str = "Kindle/Sent",
         processed_message_store: GmailProcessedMessageStore | None = None,
@@ -87,7 +60,7 @@ class GmailToKindlePoller:
         self._imap_password = imap_password
         self._label = label
         self._processed_label = processed_label
-        self._smtp_sender = smtp_sender
+        self._delivery_service = delivery_service
         self._processed_message_store = (
             processed_message_store or GmailProcessedMessageStore()
         )
@@ -103,15 +76,22 @@ class GmailToKindlePoller:
         limit: int = 10,
         dry_run: bool = False,
         preview_directory: Path | None = None,
-    ) -> list[KindleDeliveryOutcome]:
-        """Deliver up to limit unprocessed Gmail messages, preserving state in dry runs."""
+    ) -> list[KindleDeliveryOutcome | GmailMessageFailure]:
+        """Attempt up to limit unprocessed Gmail messages, preserving state in dry runs.
+
+        A message that cannot be parsed or delivered becomes a GmailMessageFailure,
+        keeps its label for the next poll, and does not stop later messages. Failed
+        deliveries count towards limit; unreadable messages do not.
+        """
         if not (self._imap_server and self._imap_user and self._imap_password):
             raise RuntimeError(
                 "Gmail IMAP configuration missing: IMAP_SERVER, IMAP_USER, and IMAP_PASSWORD"
             )
 
         imap = self._connect_to_gmail_imap()
-        outcomes: list[KindleDeliveryOutcome] = []
+        results: list[KindleDeliveryOutcome | GmailMessageFailure] = []
+        attempts = 0
+        # One preview directory holds the whole poll.
         preview_writer = None
         try:
             self._login_to_gmail_imap(imap)
@@ -119,14 +99,18 @@ class GmailToKindlePoller:
             imap_uids = self._search_gmail_imap_uids(imap)
 
             for imap_uid in imap_uids:
-                if len(outcomes) >= limit:
+                if attempts >= limit:
                     break
                 raw_message_bytes = self._fetch_gmail_message(imap, imap_uid)
                 if not raw_message_bytes:
                     continue
-                gmail_message = parse_gmail_message_for_kindle(
-                    imap_uid=imap_uid, raw_message_bytes=raw_message_bytes
-                )
+                try:
+                    gmail_message = parse_gmail_message_for_kindle(
+                        imap_uid=imap_uid, raw_message_bytes=raw_message_bytes
+                    )
+                except Exception as exc:
+                    results.append(GmailMessageFailure(f"UID {imap_uid}", exc))
+                    continue
                 if self._processed_message_store.has_processed_gmail_message(
                     message_id=gmail_message.message_id,
                     imap_uid=gmail_message.imap_uid,
@@ -135,13 +119,17 @@ class GmailToKindlePoller:
 
                 if dry_run and preview_writer is None:
                     preview_writer = KindlePreviewWriter(preview_directory)
-                outcome = deliver_gmail_message_to_kindle(
-                    gmail_message=gmail_message,
-                    smtp_sender=self._smtp_sender,
-                    dry_run=dry_run,
-                    preview_writer=preview_writer,
-                )
-                outcomes.append(outcome)
+                attempts += 1
+                try:
+                    outcome = self._delivery_service.deliver_html_document_to_kindle(
+                        gmail_message.subject,
+                        gmail_message.html_body,
+                        preview_writer=preview_writer,
+                    )
+                except Exception as exc:
+                    results.append(GmailMessageFailure(gmail_message.subject, exc))
+                    continue
+                results.append(outcome)
                 if dry_run:
                     continue
 
@@ -156,7 +144,7 @@ class GmailToKindlePoller:
                 imap.logout()
             except Exception:
                 pass
-        return outcomes
+        return results
 
     def _connect_to_gmail_imap(self) -> GmailImapClient:
         try:
@@ -252,18 +240,12 @@ def _quote_gmail_mailbox(mailbox: str) -> str:
 
 
 def load_gmail_to_kindle_poller() -> GmailToKindlePoller:
-    """Build the Gmail-to-Kindle poller from IMAP and SMTP environment variables."""
+    """Build the Gmail-to-Kindle poller from IMAP and delivery environment variables."""
     return GmailToKindlePoller(
         imap_server=os.getenv("IMAP_SERVER", "imap.gmail.com"),
         imap_user=os.getenv("IMAP_USER", os.getenv("SMTP_USER", "")),
         imap_password=os.getenv("IMAP_PASSWORD", os.getenv("SMTP_PASSWORD", "")),
         label=os.getenv("KINDLE_GMAIL_LABEL", "Kindle"),
         processed_label=os.getenv("KINDLE_PROCESSED_LABEL", "Kindle/Sent"),
-        smtp_sender=KindleSmtpSender(
-            kindle_email=os.getenv("KINDLE_EMAIL", ""),
-            smtp_server=os.getenv("SMTP_SERVER"),
-            smtp_port=int(os.getenv("SMTP_PORT", "587")),
-            smtp_user=os.getenv("SMTP_USER"),
-            smtp_password=os.getenv("SMTP_PASSWORD"),
-        ),
+        delivery_service=load_kindle_delivery_service(),
     )
