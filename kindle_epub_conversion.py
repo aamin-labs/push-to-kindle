@@ -6,11 +6,16 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+_MEDIA_LINKS_FILTER = Path(__file__).with_name("kindle_epub_media_links.lua")
+
 
 def convert_markdown_to_kindle_epub(
     title: str, markdown: str, *, author: str = ""
 ) -> bytes:
-    """Convert Markdown to EPUB3 bytes; title and author become EPUB metadata."""
+    """Convert Markdown to EPUB3 bytes; title and author become EPUB metadata.
+
+    Embedded video and audio become links; images stay embedded.
+    """
     try:
         subprocess.run(["pandoc", "--version"], capture_output=True, check=True)
     except FileNotFoundError as exc:
@@ -37,6 +42,8 @@ def convert_markdown_to_kindle_epub(
             "epub3",
             "-o",
             epub_path,
+            "--lua-filter",
+            str(_MEDIA_LINKS_FILTER),
             "--metadata",
             f"title={title}",
         ]
