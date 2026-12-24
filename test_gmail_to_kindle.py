@@ -1,3 +1,6 @@
+import contextlib
+import imaplib
+import io
 import os
 import shutil
 import tempfile
@@ -66,9 +69,11 @@ class FakeImap:
                 return "NO", [b"search error"]
             return "OK", [b" ".join(uid.encode() for uid in self.messages)]
         if command == "FETCH":
-            if self.failing_operation == "fetch":
-                return "NO", [b"fetch error"]
             uid = args[0]
+            if isinstance(self.messages[uid], Exception):
+                raise self.messages[uid]
+            if self.messages[uid] is None:
+                return "NO", [b"fetch error"]
             return "OK", [(b"1 (RFC822 {1}", self.messages[uid]), b")"]
         if command == "STORE":
             if self.failing_operation == "store":
@@ -256,6 +261,60 @@ class GmailToKindleTests(unittest.TestCase):
         )
         self.assertEqual(2, len(results))
 
+    def test_failed_fetch_does_not_stop_other_messages(self):
+        results, sent, relabelled = self.poll_with_rejections(
+            {
+                "1": _raw_email(subject="First", message_id="<1>"),
+                "2": None,
+                "3": _raw_email(subject="Third", message_id="<3>"),
+            }
+        )
+        self.assertEqual(["First", "Third"], sent)
+        self.assertEqual({"1", "3"}, relabelled)
+        self.assertEqual(3, len(results))
+        self.assertIsInstance(results[1], GmailMessageFailure)
+        self.assertEqual("UID 2", results[1].description)
+        self.assertRegex(
+            str(results[1].error), "^Gmail IMAP message fetch failed: UID 2:"
+        )
+
+    def test_lost_connection_stops_the_poll_but_keeps_earlier_results(self):
+        for error in (imaplib.IMAP4.abort("socket error"), OSError("broken pipe")):
+            with self.subTest(type(error).__name__):
+                results, sent, _ = self.poll_with_rejections(
+                    {
+                        "1": _raw_email(subject="First", message_id="<1>"),
+                        "2": error,
+                        "3": _raw_email(subject="Third", message_id="<3>"),
+                    }
+                )
+                self.assertIsInstance(results[0], KindleSentDelivery)
+                self.assertIsInstance(results[1], GmailMessageFailure)
+                self.assertEqual(2, len(results))
+                self.assertEqual(["First"], sent)
+
+    def test_unrecorded_send_is_reported_as_sent_and_does_not_stop_later_ones(self):
+        stderr = io.StringIO()
+        with (
+            patch.object(
+                GmailProcessedMessageStore,
+                "record_processed_gmail_message",
+                side_effect=OSError("disk full"),
+            ),
+            contextlib.redirect_stderr(stderr),
+        ):
+            results, sent, relabelled = self.poll_with_rejections(
+                {
+                    "1": _raw_email(subject="First", message_id="<1>"),
+                    "2": _raw_email(subject="Second", message_id="<2>"),
+                }
+            )
+        self.assertEqual(["First", "Second"], sent)
+        self.assertEqual({"1", "2"}, relabelled)
+        self.assertTrue(all(isinstance(r, KindleSentDelivery) for r in results))
+        self.assertIn("not recorded as processed", stderr.getvalue())
+        self.assertIn("First: disk full", stderr.getvalue())
+
     def test_raw_non_ascii_subject_is_readable(self):
         message = parse_gmail_message_for_kindle(
             imap_uid=GmailImapUid("101"),
@@ -302,7 +361,6 @@ class GmailToKindleTests(unittest.TestCase):
             "login": "Gmail IMAP login failed:",
             "select": "Gmail IMAP label selection failed:",
             "search": "Gmail IMAP message search failed:",
-            "fetch": "Gmail IMAP message fetch failed:",
         }
         for operation, prefix in expected_prefixes.items():
             with self.subTest(operation=operation):

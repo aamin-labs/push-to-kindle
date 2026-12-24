@@ -79,9 +79,10 @@ class GmailToKindlePoller:
     ) -> list[KindleDeliveryOutcome | GmailMessageFailure]:
         """Attempt up to limit unprocessed Gmail messages, preserving state in dry runs.
 
-        A message that cannot be parsed or delivered becomes a GmailMessageFailure,
-        keeps its label for the next poll, and does not stop later messages. Failed
-        deliveries count towards limit; unreadable messages do not.
+        A message that cannot be fetched, parsed or delivered becomes a
+        GmailMessageFailure, keeps its label for the next poll, and does not stop
+        later messages unless the IMAP connection is lost. Failed deliveries count
+        towards limit; unreadable messages do not.
         """
         if not (self._imap_server and self._imap_user and self._imap_password):
             raise RuntimeError(
@@ -101,7 +102,14 @@ class GmailToKindlePoller:
             for imap_uid in imap_uids:
                 if attempts >= limit:
                     break
-                raw_message_bytes = self._fetch_gmail_message(imap, imap_uid)
+                try:
+                    raw_message_bytes = self._fetch_gmail_message(imap, imap_uid)
+                except RuntimeError as exc:
+                    results.append(GmailMessageFailure(f"UID {imap_uid}", exc))
+                    if isinstance(exc.__cause__, (imaplib.IMAP4.abort, OSError)):
+                        # The connection is gone, so every later fetch would fail too.
+                        break
+                    continue
                 if not raw_message_bytes:
                     continue
                 try:
@@ -134,11 +142,20 @@ class GmailToKindlePoller:
                     continue
 
                 self._mark_gmail_message_labels_processed(imap, imap_uid)
-                self._processed_message_store.record_processed_gmail_message(
-                    message_id=gmail_message.message_id,
-                    imap_uid=gmail_message.imap_uid,
-                    subject=gmail_message.subject,
-                )
+                try:
+                    self._processed_message_store.record_processed_gmail_message(
+                        message_id=gmail_message.message_id,
+                        imap_uid=gmail_message.imap_uid,
+                        subject=gmail_message.subject,
+                    )
+                except Exception as exc:
+                    # The message was sent, so it must not be reported as a failure.
+                    print(
+                        "Email sent to Kindle, but not recorded as processed. It will "
+                        f"be sent again if it still has the {self._label} label: "
+                        f"{gmail_message.subject}: {exc}",
+                        file=sys.stderr,
+                    )
         finally:
             try:
                 imap.logout()

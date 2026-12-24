@@ -94,7 +94,7 @@ python3 poll_gmail_to_kindle.py
 
 The script selects the `Kindle` label over IMAP, converts each email body into a clean `.html` attachment, sends it to your Kindle address, adds the processed label `Kindle/Sent`, and removes the original `Kindle` label. A local seen file at `~/logs/kindle-email-processed.json` also prevents duplicate sends.
 
-If one email cannot be read or sent, the script reports it, continues with the rest, and exits with status 1. The email keeps its `Kindle` label, so the next poll tries it again; remove the label to stop that. `--limit` (default 10) counts delivery attempts, including failed ones.
+If one email cannot be read or sent, the script reports it, continues with the rest, and exits with status 1. The email keeps its `Kindle` label, so the next poll tries it again; remove the label to stop that. If the Gmail connection drops, the poll stops there and the next one picks up the rest. `--limit` (default 10) counts delivery attempts, including failed ones.
 
 Add these to `.env` if they differ from your SMTP login:
 
