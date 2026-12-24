@@ -196,6 +196,12 @@ class ArticleExtractionTests(unittest.TestCase):
                 200,
                 "defuddle.md error: Rate limited",
             ),
+            (
+                b'{"error": "Tweet unavailable"}',
+                "text/markdown; charset=utf-8",
+                200,
+                "defuddle.md error: Tweet unavailable",
+            ),
             (b"oops", "text/markdown", 500, "defuddle.md returned HTTP 500"),
             (
                 b"<html></html>",
